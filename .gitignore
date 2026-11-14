@@ -1,3 +1,4 @@
 ./.venv
-/downloads
-/outputs
+
+backend/downloads
+backend/outputs

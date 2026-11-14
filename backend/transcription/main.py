@@ -12,7 +12,6 @@ from whisperx.diarize import DiarizationPipeline
 # ⚠️ REEMPLAZA ESTO CON TU TOKEN REAL DE HUGGING FACE
 HF_TOKEN = "" 
 
-# URL de prueba
 URL_AUDIO = "https://www.youtube.com/watch?v=CVFH-x7XZoM" 
 
 # Directorios de trabajo
