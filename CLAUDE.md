@@ -12,7 +12,8 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
 
 - Los audios salen de YouTube.
 - Controles propios para manejar el audio.
-- Marcas de tiempo por capítulo, sacadas de los metadatos del vídeo.
+- Sin capítulos: los vídeos del canal no los traen (los de Spotify son
+  automáticos), así que la barra de progreso es continua.
 - Transcripción con los hablantes identificados.
 - Las referencias a otros episodios.
 
@@ -29,9 +30,9 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
 - `backend/transcription/main.py` descarga el audio, lo transcribe, lo diariza y
   exporta a JSON y Markdown. La detección de referencias no existe todavía.
 - Ahora mismo no hay hardware para ejecutar las transcripciones.
-- El foco actual es solo el frontend (Astro).
+- El foco actual es solo el frontend (Astro + Svelte). Hay una primera versión
+  del reproductor con transcripción y referencias de ejemplo.
 
 ## Por decidir
 
-- El diseño del frontend.
 - El grafo, que es lo último: en 2D o en 3D.

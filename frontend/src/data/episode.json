@@ -1,0 +1,160 @@
+{
+  "videoId": "CVFH-x7XZoM",
+  "title": "La batalla por liderar el Partido Demócrata",
+  "references": [
+    {
+      "t": 30,
+      "type": "episodio",
+      "title": "Episodio de ejemplo: las primarias",
+      "url": "https://www.youtube.com/watch?v=CVFH-x7XZoM"
+    },
+    {
+      "t": 95,
+      "type": "libro",
+      "title": "Libro de ejemplo sobre los partidos"
+    },
+    {
+      "t": 1500,
+      "type": "articulo",
+      "title": "Artículo de ejemplo sobre las midterms",
+      "url": "https://elordenmundial.com/"
+    },
+    {
+      "t": 1520,
+      "type": "episodio",
+      "title": "Episodio de ejemplo: el Tea Party"
+    },
+    {
+      "t": 4200,
+      "type": "libro",
+      "title": "Libro de ejemplo sobre Bernie Sanders"
+    },
+    {
+      "t": 7090,
+      "type": "articulo",
+      "title": "Artículo de ejemplo de cierre"
+    }
+  ],
+  "transcript": [
+    {
+      "start": 0,
+      "end": 11,
+      "speaker": "SPEAKER_00",
+      "text": "Hoy toca hablar del Partido Demócrata."
+    },
+    {
+      "start": 12,
+      "end": 23,
+      "speaker": "SPEAKER_01",
+      "text": "Venga, empecemos por las facciones."
+    },
+    {
+      "start": 24,
+      "end": 35,
+      "speaker": "SPEAKER_02",
+      "text": "Antes de eso, un poco de contexto."
+    },
+    {
+      "start": 36,
+      "end": 47,
+      "speaker": "SPEAKER_00",
+      "text": "Esto ya lo tocamos en otro episodio."
+    },
+    {
+      "start": 48,
+      "end": 59,
+      "speaker": "SPEAKER_01",
+      "text": "Sí, el de las primarias."
+    },
+    {
+      "start": 60,
+      "end": 71,
+      "speaker": "SPEAKER_02",
+      "text": "El ala progresista ha ganado peso."
+    },
+    {
+      "start": 72,
+      "end": 83,
+      "speaker": "SPEAKER_00",
+      "text": "Pero el aparato del partido sigue ahí."
+    },
+    {
+      "start": 84,
+      "end": 95,
+      "speaker": "SPEAKER_01",
+      "text": "Hay un libro que lo explica bien."
+    },
+    {
+      "start": 96,
+      "end": 107,
+      "speaker": "SPEAKER_02",
+      "text": "Lo dejamos en las referencias."
+    },
+    {
+      "start": 108,
+      "end": 119,
+      "speaker": "SPEAKER_00",
+      "text": "La pregunta es qué pasa de cara a 2028."
+    },
+    {
+      "start": 120,
+      "end": 131,
+      "speaker": "SPEAKER_01",
+      "text": "Depende mucho de quién se presente."
+    },
+    {
+      "start": 132,
+      "end": 143,
+      "speaker": "SPEAKER_02",
+      "text": "Y de cómo lleguen los moderados."
+    },
+    {
+      "start": 144,
+      "end": 155,
+      "speaker": "SPEAKER_00",
+      "text": "Se parece a lo que vivieron los republicanos."
+    },
+    {
+      "start": 156,
+      "end": 167,
+      "speaker": "SPEAKER_01",
+      "text": "Con matices importantes."
+    },
+    {
+      "start": 168,
+      "end": 179,
+      "speaker": "SPEAKER_02",
+      "text": "Vamos por partes."
+    },
+    {
+      "start": 180,
+      "end": 191,
+      "speaker": "SPEAKER_00",
+      "text": "Primero, cómo se ha llegado hasta aquí."
+    },
+    {
+      "start": 192,
+      "end": 203,
+      "speaker": "SPEAKER_01",
+      "text": "Todo arranca unos años atrás."
+    },
+    {
+      "start": 204,
+      "end": 215,
+      "speaker": "SPEAKER_02",
+      "text": "Con una campaña que casi nadie esperaba."
+    },
+    {
+      "start": 216,
+      "end": 227,
+      "speaker": "SPEAKER_00",
+      "text": "Y con una generación nueva detrás."
+    },
+    {
+      "start": 228,
+      "end": 239,
+      "speaker": "SPEAKER_01",
+      "text": "Seguimos con eso ahora."
+    }
+  ]
+}
