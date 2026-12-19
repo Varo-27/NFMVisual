@@ -115,7 +115,7 @@
 <style>
 	.layout {
 		display: flex;
-		height: 100vh;
+		height: calc(100vh - var(--navbar));
 	}
 	main {
 		flex: 1;

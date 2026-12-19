@@ -27,6 +27,8 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
 
 ## Estado
 
+- Decisiones de base de datos y pipeline, y siguiente paso: `docs/continuar.md`.
+
 - `backend/transcription/main.py` descarga el audio, lo transcribe, lo diariza y
   exporta a JSON y Markdown. La detección de referencias no existe todavía.
 - Ahora mismo no hay hardware para ejecutar las transcripciones.

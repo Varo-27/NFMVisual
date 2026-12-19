@@ -1,0 +1,56 @@
+---
+import AudioLines from '@lucide/svelte/icons/audio-lines';
+---
+
+<header>
+	<a class="brand" href="/">
+		<AudioLines size={22} />
+		NFMVisual
+	</a>
+	<nav aria-label="Principal">
+		<a href="/" aria-current="page">Reproductor</a>
+	</nav>
+</header>
+
+<style>
+	header {
+		display: flex;
+		align-items: center;
+		gap: 2.5rem;
+		height: var(--navbar);
+		padding: 0 1.5rem;
+		background: var(--side);
+		border-bottom: 1px solid var(--line);
+	}
+	a {
+		color: var(--soft);
+		text-decoration: none;
+	}
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--ink);
+		font-family: var(--display);
+		font-size: 1.2rem;
+		font-weight: 700;
+	}
+	.brand :global(svg) {
+		color: var(--accent);
+	}
+	nav {
+		display: flex;
+		align-self: stretch;
+		gap: 1.5rem;
+	}
+	nav a {
+		display: flex;
+		align-items: center;
+		border-block: 2px solid transparent;
+		font-weight: 600;
+	}
+	nav a[aria-current='page'] {
+		color: var(--ink);
+		border-bottom-color: var(--accent);
+	}
+</style>
