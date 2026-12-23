@@ -22,18 +22,24 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
 1. Transcribir el episodio.
 2. Diarizarlo.
 3. Pasarlo por una IA que detecte las referencias, comparándolas con la lista de
-   los 300 episodios.
+   los episodios.
 4. Revisar a mano las dudosas (va aparte).
 
 ## Estado
 
-- Decisiones de base de datos y pipeline, y siguiente paso: `docs/continuar.md`.
+- Progreso, decisiones, pendiente y siguiente paso: `docs/continuar.md`.
 
-- `backend/transcription/main.py` descarga el audio, lo transcribe, lo diariza y
-  exporta a JSON y Markdown. La detección de referencias no existe todavía.
-- Ahora mismo no hay hardware para ejecutar las transcripciones.
-- El foco actual es solo el frontend (Astro + Svelte). Hay una primera versión
-  del reproductor con transcripción y referencias de ejemplo.
+- Pipeline programado:
+  - `backend/pipeline/`: los jobs de GPU. Transcripción y diarización con
+    WhisperX y pyannote; nombres y referencias con Qwen3-14B en Ollama.
+  - `backend/orquestador/`: sincroniza el canal, envía lotes, recoge los
+    resultados y los guarda en Supabase.
+  - `backend/cesga/`: entorno y jobs de Slurm.
+- La base de datos está montada (`supabase/migrations/`) y tiene la lista de los
+  263 episodios.
+- Siguiente paso: la primera prueba en el CESGA, que espera al acceso por SSH.
+- El frontend (Astro + Svelte) es un prototipo con datos de ejemplo cuyo diseño
+  no gustó.
 
 ## Por decidir
 
