@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "imageio-ffmpeg>=0.8.1",
+    "psycopg[binary]>=3.2",
     "whisperx>=3.8.6",
-    "yt-dlp>=2026.10.26",
+    "yt-dlp[default]>=2026.10.26",
 ]

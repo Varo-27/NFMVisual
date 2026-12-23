@@ -2,3 +2,6 @@
 
 backend/downloads
 backend/outputs
+.env
+backend/datos/
+__pycache__/
