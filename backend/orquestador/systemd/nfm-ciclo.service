@@ -1,0 +1,15 @@
+[Unit]
+Description=NFMVisual: un ciclo del orquestador (recoger, sincronizar, enviar, resolver)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/NEEFDMVisu
+# ~/.local/bin: deno, que yt-dlp necesita para YouTube.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/NEEFDMVisu/.venv/bin/python -m backend.orquestador ciclo
+TimeoutStartSec=3h
+# Con el ejecutor local, el lote sigue en segundo plano cuando el ciclo termina:
+# solo se mata el proceso principal, no sus hijos.
+KillMode=process
