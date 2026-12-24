@@ -70,7 +70,7 @@ class Cesga:
     # -- utilidades
     def _ssh(self, orden: str, comprobar: bool = True) -> str:
         r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", self.cfg.cesga_host, f"bash -lc {shlex.quote(orden)}"],
+            ["ssh", "-o", "BatchMode=yes", self.cfg.cesga_host, f"bash -c {shlex.quote(orden)}"],
             capture_output=True, text=True, timeout=300,
         )
         if comprobar and r.returncode != 0:
@@ -101,8 +101,10 @@ class Cesga:
         h = self.cfg.cesga_host
         self._ssh(f"mkdir -p {remoto}/salida {r['base']}/codigo")
         # El código va con cada lote: así el cluster siempre corre la misma versión.
-        self._rsync(f"{RAIZ}/backend/", f"{h}:{r['base']}/codigo/backend/", "--delete",
-                    "--exclude", "datos/", "--exclude", "__pycache__/", "--exclude", "orquestador/")
+        # Solo lo que corre en el cluster (cesga/ y pipeline/), nada de datos ni audios.
+        self._rsync(f"{RAIZ}/backend/", f"{h}:{r['base']}/codigo/backend/", "--delete", "--delete-excluded",
+                    "--exclude", "__pycache__/", "--include", "/cesga/***", "--include", "/pipeline/***",
+                    "--exclude", "*")
         # En un lote solo de análisis, las transcripciones van en salida/transcripciones.
         self._rsync(f"{lote_dir}/", f"{h}:{remoto}/", "--exclude", "salida/analisis/", "--exclude", "*.log")
         comun = (f"--parsable --chdir={r['base']}/codigo "
