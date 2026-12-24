@@ -70,11 +70,14 @@ def sincronizar(cfg: Config) -> None:
 # ------------------------------------------------------------------ enviar
 
 def _catalogo(con) -> list[dict]:
+    # Los episodios aún sin metadatos van sin fecha: sincronizar rellena del más
+    # nuevo al más viejo, así que son antiguos y el análisis los trata como anteriores.
     filas = con.execute(
-        "select youtube_id, titulo, publicado_en, descripcion from episodios where publicado_en is not null order by publicado_en"
+        "select youtube_id, titulo, publicado_en, descripcion from episodios order by publicado_en nulls first"
     ).fetchall()
     return [
-        {"youtube_id": f["youtube_id"], "titulo": f["titulo"], "publicado_en": f["publicado_en"].isoformat(),
+        {"youtube_id": f["youtube_id"], "titulo": f["titulo"],
+         "publicado_en": f["publicado_en"].isoformat() if f["publicado_en"] else None,
          "resumen": youtube.resumen(f["descripcion"] or "")}
         for f in filas
     ]
@@ -245,8 +248,13 @@ def _persona(con, nombre: str) -> int:
            returning id""", (nombre,)).fetchone()["id"]
 
 
+VACIOS = {"", "ninguno", "ninguna", "no aplica", "n/a", "?", "desconocido"}
+
+
 def _obra(con, tipo: str, titulo: str, autor: str | None, url: str | None) -> int:
     tipo = tipo if tipo in ("libro", "articulo", "podcast", "video", "pelicula", "serie", "informe") else "otro"
+    if autor and autor.strip().lower() in VACIOS:  # relleno del modelo, no un autor
+        autor = None
     if url:
         return con.execute(
             """insert into obras (tipo, titulo, autor, url) values (%s, %s, %s, %s)
