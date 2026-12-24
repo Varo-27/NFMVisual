@@ -86,7 +86,7 @@ def resolver(cfg: Config, limite: int = 40) -> None:
                 obra = _obra(con, tipo, titulo, autor, None)  # sin URL, pero ya es un nodo del grafo
             resolucion = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                           "candidatos": candidatos[:5], "elegido": elegido["url"] if elegido else None}
-            con.execute("update referencias set obra_id = %s, detalle = detalle || %s where id = %s",
+            con.execute("update referencias set obra_id = %s, detalle = detalle || %s::jsonb where id = %s",
                         (obra, Json({"resolucion": resolucion}), r["id"]))
             con.commit()
             time.sleep(1)
