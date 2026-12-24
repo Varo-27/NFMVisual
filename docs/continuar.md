@@ -155,6 +155,15 @@ paso se puede repetir sin romper nada: el estado está en la tabla `trabajos`.
 transcritos (tras cambiar el prompt o el modelo), sin volver a transcribir: manda un
 lote solo de análisis con la transcripción guardada en Supabase.
 
+**Lista completa de episodios** (`backend/orquestador/podcast.py`):
+`python -m backend.orquestador episodios` lee el feed RSS del podcast
+(`feeds.megaphone.fm/EOM2256929256`, el que usan Spotify y Apple) y guarda
+`datos/episodios.json`: número, título, fecha, duración, tipo, guid y enlace. Es una
+sola petición, sin bloqueos y sin base de datos. El 2026-12-24 trae 331 entradas
+(312 episodios, 18 «EOM Explica» cortos que comparten la numeración y el tráiler),
+todas con fecha y duración; del 1 al 329 solo falta el número 200, que es el
+especial de los 200 episodios sin número en el título.
+
 **Revisión a mano de las voces** (`backend/orquestador/voces.py`):
 
 ```
@@ -431,6 +440,11 @@ Se construyó leyendo la transcripción.
 - **Huellas de voz:** probarlas en el CESGA, calibrar el umbral y **revisar a mano**
   los primeros hablantes (ver «Siguiente paso»).
 - **Completar los metadatos** de los 263 episodios: 59 con fecha el 2026-12-24.
+  El feed RSS (`datos/episodios.json`) tiene fecha y duración de todos, pero los
+  títulos no coinciden con los de YouTube («Moscú vs. Constantinopla: la guerra por
+  la iglesia ortodoxa» frente a «La lucha de poder que divide a la Iglesia
+  ortodoxa»): para cruzarlos habría que emparejar por fecha y duración. También trae
+  episodios que no están en YouTube, útiles para el catálogo de referencias.
 - **Evaluar más episodios.** Solo se ha medido uno en el CESGA; la referencia de
   `CVFH-x7XZoM` (más abajo) sirve para el segundo.
 - **Promesas:** volver a comparar las promesas abiertas cuando entren episodios

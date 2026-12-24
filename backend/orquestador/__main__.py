@@ -2,6 +2,10 @@
         python -m backend.orquestador reanalizar YOUTUBE_ID [YOUTUBE_ID...]
         python -m backend.orquestador voces YOUTUBE_ID [SPEAKER_XX NOMBRE|-]
         python -m backend.orquestador clip CLIP_ID bien|descartar|NOMBRE
+        python -m backend.orquestador episodios [RUTA]
+
+`episodios` guarda la lista completa del feed RSS del podcast (título, fecha y
+duración) en datos/episodios.json o en RUTA. No necesita base de datos.
 
 `ciclo` es lo que lanza el temporizador: recoge, sincroniza (como mucho una vez
 cada 12 h), envía y resuelve. Un cerrojo impide que se solapen dos ciclos.
@@ -10,12 +14,14 @@ cada 12 h), envía y resuelve. Un cerrojo impide que se solapen dos ciclos.
 from __future__ import annotations
 
 import fcntl
+import json
 import sys
 import time
+from pathlib import Path
 
 from backend.pipeline.comun import leer_json, escribir_json, log
 
-from . import config, pasos, resolver, voces
+from . import config, pasos, podcast, resolver, voces
 
 
 def ciclo(cfg: config.Config) -> None:
@@ -49,8 +55,25 @@ def _metadatos_pendientes(cfg: config.Config) -> bool:
         return con.execute("select exists (select 1 from episodios where publicado_en is null) as p").fetchone()["p"]
 
 
+def episodios(ruta: Path) -> None:
+    lista = podcast.episodios()
+    # Un episodio por línea: se lee bien y los cambios salen claros en git.
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("[\n" + ",\n".join(json.dumps(e, ensure_ascii=False) for e in lista) + "\n]\n",
+                    encoding="utf-8")
+    resumen = podcast.revisar(lista)
+    log(f"{resumen['total']} episodios en {ruta} ({resumen['por_tipo']}): "
+        f"{resumen['con_fecha']} con fecha, {resumen['con_duracion']} con duración")
+    for clave in ("sin_numero", "numeros_que_faltan", "numeros_repetidos"):
+        if resumen[clave]:
+            log(f"  {clave}: {resumen[clave]}")
+
+
 def main() -> None:
     orden = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
+    if orden == "episodios":
+        episodios(Path(sys.argv[2]) if len(sys.argv) > 2 else config.RAIZ / "datos" / "episodios.json")
+        return
     cfg = config.cargar()
     if orden == "reanalizar":
         if len(sys.argv) < 3:
