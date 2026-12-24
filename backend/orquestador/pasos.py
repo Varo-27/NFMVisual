@@ -104,7 +104,7 @@ def enviar(cfg: Config) -> None:
             return
         # Primero episodios por transcribir (los más recientes antes); si no hay,
         # análisis pendientes de episodios ya transcritos.
-        filas = con.execute(
+        filas = [] if solo_analisis else con.execute(
             """select e.id, e.youtube_id, e.titulo, e.publicado_en, e.duracion_s, e.descripcion, e.enlaces
                from trabajos t join episodios e on e.id = t.episodio_id
                where t.tipo = 'transcripcion' and t.estado = 'pendiente'
@@ -116,7 +116,9 @@ def enviar(cfg: Config) -> None:
                    from trabajos t join episodios e on e.id = t.episodio_id
                    where t.tipo = 'analisis' and t.estado = 'pendiente'
                      and exists (select 1 from transcripciones x where x.episodio_id = e.id)
-                   order by e.publicado_en desc limit %s""", (cfg.lote_tamano * 3,)).fetchall()
+                     and (%s::text[] is null or e.youtube_id = any(%s::text[]))
+                   order by e.publicado_en desc limit %s""",
+                (solo_analisis, solo_analisis, cfg.lote_tamano * 3)).fetchall()
             etapas = ["analisis"]
         if not filas:
             log("Nada pendiente")
@@ -163,6 +165,21 @@ def enviar(cfg: Config) -> None:
             )
         con.commit()
     log(f"Lote {nombre} enviado ({id_externo}): {len(episodios)} episodios, etapas {etapas}")
+
+
+def reanalizar(cfg: Config, youtube_ids: list[str]) -> None:
+    """Vuelve a analizar episodios ya transcritos (tras cambiar el prompt o el modelo)."""
+    with conexion(cfg.bd_url) as con:
+        n = con.execute(
+            """update trabajos t set estado = 'pendiente', intentos = 0, error = null, actualizado_en = now()
+               from episodios e where e.id = t.episodio_id and t.tipo = 'analisis' and t.estado <> 'enviado'
+                 and e.youtube_id = any(%s)
+                 and exists (select 1 from transcripciones x where x.episodio_id = e.id)""",
+            (youtube_ids,)).rowcount
+        con.commit()
+    log(f"{n} análisis marcados para repetir")
+    if n:
+        enviar(cfg, solo_analisis=youtube_ids)
 
 
 def _fallo(con, episodio_id: int, tipo: str, error: str) -> None:

@@ -1,4 +1,5 @@
 """Uso:  python -m backend.orquestador {ciclo|sincronizar|enviar|recoger|resolver}
+        python -m backend.orquestador reanalizar YOUTUBE_ID [YOUTUBE_ID...]
 
 `ciclo` es lo que lanza el temporizador: recoge, sincroniza (como mucho una vez
 cada 12 h), envía y resuelve. Un cerrojo impide que se solapen dos ciclos.
@@ -49,6 +50,11 @@ def _metadatos_pendientes(cfg: config.Config) -> bool:
 def main() -> None:
     orden = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
     cfg = config.cargar()
+    if orden == "reanalizar":
+        if len(sys.argv) < 3:
+            raise SystemExit(__doc__)
+        pasos.reanalizar(cfg, sys.argv[2:])
+        return
     pasos_sueltos = {"sincronizar": pasos.sincronizar, "enviar": pasos.enviar,
                      "recoger": pasos.recoger, "resolver": resolver.resolver, "ciclo": ciclo}
     if orden not in pasos_sueltos:
