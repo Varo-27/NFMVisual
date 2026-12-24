@@ -110,7 +110,7 @@ van a la CPU con tantos hilos como núcleos tenga el job.
 1. **Nombres.**
    - Las huellas de voz proponen (ver «Huellas de voz»), comparando la huella media
      y los clips del hablante con la biblioteca de cada persona confirmada en otros
-     episodios (umbral 0,6, `NFM_UMBRAL_VOZ`). Un hablante con la voz mezclada no se
+     episodios (umbral 0,7, `NFM_UMBRAL_VOZ`). Un hablante con la voz mezclada no se
      propone, y Qwen recibe el aviso.
    - **Pistas por código:** en la presentación y la despedida se buscan nombres en
      posición de vocativo («…, Lola, …», «Eduardo Saldaña, ¿qué tal?», «nos
@@ -291,8 +291,21 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
   - hablantes distintos del mismo episodio: ≤ 0,43;
   - hablantes distintos de episodios distintos (frente a `eI2hJ16zOt0`): ≤ 0,49;
   - una mezcla artificial de dos voces da coherencia 0,38.
-  
-  Falta medir a una misma persona en episodios distintos (prueba en marcha).
+- **Entre episodios** (los cuatro del lote `20261224-190941` en la T4 más el local;
+  clips en 0,3 s por episodio): con la puntuación de arriba, una misma persona da
+  **0,82–0,91** y personas distintas **como mucho 0,57**, sin contar la sintonía.
+  Por eso el umbral es 0,7.
+
+  | Persona | Episodios | Parecido entre ellos |
+  |---|---|---|
+  | Fernando Arancón | `Ef_shXFgbbM`, `YZ_M_1F78Cg` (directo), `lRMXRu3aGlg` (directo en el CSIC), `CVFH-x7XZoM` | 0,87–0,91 |
+  | Eduardo Saldaña | `eI2hJ16zOt0`, `Ef_shXFgbbM`, `YZ_M_1F78Cg` | 0,82–0,89 |
+  | Alba Leiva | `eI2hJ16zOt0`, `YZ_M_1F78Cg`, `lRMXRu3aGlg` | 0,87–0,91 |
+  | Lola Ilina | `eI2hJ16zOt0`, `lRMXRu3aGlg` | 0,87 |
+
+  Los negativos más altos: Jara Monter frente a Alba Leiva (0,49–0,57) e Ignacio
+  Crespo frente a Eduardo Saldaña (0,50–0,56). Todos los hablantes de más de un
+  minuto tienen coherencia 0,81–0,90: ninguna mezcla en estos episodios.
 
 ## Prueba en el CESGA (T4, 2026-12-24)
 

@@ -36,7 +36,9 @@ MINUTOS_PRESENTACION = 5
 VENTANA_CARACTERES = 14000
 SOLAPE_CARACTERES = 1500
 MIN_COINCIDENCIA_CITA = 0.6
-UMBRAL_VOZ = float(os.environ.get("NFM_UMBRAL_VOZ", "0.6"))
+# Medido en 5 episodios (estudio y dos directos): una misma persona da 0,82-0,91 y
+# personas distintas como mucho 0,57.
+UMBRAL_VOZ = float(os.environ.get("NFM_UMBRAL_VOZ", "0.7"))
 TIPOS_OBRA = ["libro", "articulo", "podcast", "video", "pelicula", "serie", "informe", "otro", "ninguno"]
 TITULOS_VACIOS = {"", "ninguno", "ninguna", "no aplica", "n/a", "?", "desconocido", "sin titulo"}
 
