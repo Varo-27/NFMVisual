@@ -105,12 +105,19 @@ class Ollama:
         return datos["message"]
 
     def embeber(self, textos: list[str], modelo: str, lote: int = 32) -> list[list[float]]:
-        """Embeddings en CPU (num_gpu 0): así no echan a Qwen de la GPU."""
+        """Embeddings. Por defecto en CPU, para no echar a Qwen de una GPU de 12 GB;
+        con NFM_EMBEDDINGS_GPU=1 (la T4 de 16 GB, donde caben los dos) van a la GPU."""
+        if os.environ.get("NFM_EMBEDDINGS_GPU") == "1":
+            opciones: dict = {}
+        else:
+            # Ollama cuenta todos los núcleos de la máquina, no los del job: con más
+            # hilos que núcleos asignados va muchísimo más lento.
+            opciones = {"num_gpu": 0, "num_thread": len(os.sched_getaffinity(0))}
         vectores: list[list[float]] = []
         for i in range(0, len(textos), lote):
             r = requests.post(
                 f"{self.url}/api/embed",
-                json={"model": modelo, "input": textos[i : i + lote], "keep_alive": "30m", "options": {"num_gpu": 0}},
+                json={"model": modelo, "input": textos[i : i + lote], "keep_alive": "30m", "options": opciones},
                 timeout=900,
             )
             r.raise_for_status()
