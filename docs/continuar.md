@@ -1,43 +1,61 @@
 # Continuar
 
-Estado a 2026-12-23, rama `reproductor`. La intención del proyecto está en `CLAUDE.md`.
+Estado a 2026-12-24, rama `reproductor`. La intención del proyecto está en `CLAUDE.md`.
 
-## Siguiente paso: probar en el CESGA
+## Siguiente paso
 
-Todo el pipeline está programado. En local (RTX 3060) se han probado la
-transcripción, el nombrado de hablantes, la primera versión de la extracción de
-referencias y el guardado en la base de datos. Lo que corre en el CESGA está
-escrito pero sin probar, porque este PC aún no tiene acceso por SSH.
+El pipeline funciona de principio a fin en el CESGA: un episodio nuevo
+(`eI2hJ16zOt0`, 86 min) se transcribió, se analizó, se guardó en Supabase y se
+resolvieron sus obras (ver «Prueba en el CESGA»). Lo siguiente:
 
-1. **SSH.** Crear una clave sin contraseña para este uso, autorizarla en el cluster
-   y añadir a `~/.ssh/config`:
+1. **Probar las huellas por clips en el CESGA** (implementadas, ver «Huellas de
+   voz»). Lote `20261224-190941` en marcha (jobs 12880612 y 12880613) con
+   `eI2hJ16zOt0` (retranscrito para tener clips), `YZ_M_1F78Cg`, `Ef_shXFgbbM` y
+   `lRMXRu3aGlg`, que comparten voces (Lola Ilina, Alba Leiva, Fernando Arancón).
+   Al acabar: `recoger`, medir el parecido de una misma persona entre episodios,
+   asignar a mano los hablantes de un episodio con `voces` y `reanalizar` otro
+   para ver si la voz propone bien.
+2. **Revisar a mano** los hablantes de los primeros episodios con `voces`: sin
+   huellas confirmadas todo sale por contexto y queda `dudosa`. Con 15–20 episodios
+   revisados, calibrar `NFM_UMBRAL_VOZ` (ahora 0,6).
+3. **Subir el tamaño del lote** (`NFM_LOTE`, ahora 1 para la prueba). En una T4 un
+   episodio de 86 min tarda 7 min en transcribirse y unos 12 en analizarse: en un job
+   de 8 h caben unos 40–60 episodios por etapa.
+4. **Completar los metadatos** de los episodios: van 59 de 263 con fecha. YouTube
+   corta tras unas pocas peticiones seguidas; el temporizador los completa poco a
+   poco.
+5. **Activar el temporizador** (ver «Orquestador»).
+
+### Instalar el entorno en el CESGA
+
+Hecho el 2026-12-24. Para repetirlo (o en otra cuenta):
+
+1. **SSH.** En este PC, `ssh cesga` entra sin pedir nada, con la clave
+   `~/.ssh/id_ed25519_cesga`. En otro PC, crear una clave sin contraseña, subirla
+   con `ssh-copy-id usuario@ft3.cesga.es` y añadir a `~/.ssh/config`:
 
    ```
    Host cesga
        HostName ft3.cesga.es
        User <usuario del CESGA>
        IdentityFile ~/.ssh/id_ed25519_cesga
+       IdentitiesOnly yes
    ```
 
-   Comprobar con `ssh -o BatchMode=yes cesga hostname`. Tiene que funcionar sin
-   pedir nada, porque el orquestador lo usará desatendido.
-2. **Entorno.** Copiar el repositorio y ejecutar en el nodo de login, una sola vez:
-   `HF_TOKEN=... bash backend/cesga/preparar_entorno.sh`. Instala Python 3.12 y
-   whisperx en `$STORE/nfm` y descarga los modelos. Ollama ya viene instalado en el
-   CESGA; si es un módulo, definir `NFM_OLLAMA_MODULO`. Los modelos de Ollama van a
-   `$STORE/nfm/ollama/modelos`. Si se descargaron antes en `~/.ollama`, ocupan unos
-   9 GB de los 20 de `$HOME`.
-3. **Un episodio.** En `.env`, `NFM_EJECUTOR=cesga` y `NFM_LOTE=1`. Después
-   `python -m backend.orquestador enviar`, y `recoger` cuando acabe. Medir:
-   - cuánto tarda en una T4 cada fase (los tiempos van en el JSON de salida);
-   - si cabe en 16 GB;
-   - qué se guarda en `hablantes` y `referencias`.
-4. **Evaluar el análisis** sobre el episodio de referencia (ver «Referencia para
-   evaluar»). La versión 2 del prompt no se ha llegado a medir. Si hay tiempo,
-   comparar `qwen3:14b` con `qwen3.5:9b`; en Ollama local no se pudo, porque
-   necesita una versión más nueva que la del sistema.
-5. **Activar el temporizador** (ver «Orquestador») y revisar a mano los hablantes
-   de los primeros 10–20 episodios: de ahí salen las huellas de voz.
+   Comprobar con `ssh -o BatchMode=yes cesga hostname`.
+2. **Subir código y modelos:** `bash backend/cesga/subir.sh`. Copia `cesga/` y
+   `pipeline/` a `$STORE/nfm/codigo`, y los modelos de Whisper, pyannote y el
+   alineador desde la caché de este PC. Así el cluster no necesita token de Hugging
+   Face.
+3. **Preparar el entorno:**
+   `ssh cesga 'bash $STORE/nfm/codigo/backend/cesga/preparar_entorno.sh'`. Instala
+   Python 3.12 y whisperx en `$STORE/nfm`, con las versiones de `uv.lock`
+   (`backend/cesga/restricciones.txt`). Descarga `qwen3:14b` y
+   `qwen3-embedding:0.6b` con el Ollama del módulo y comprueba que todo carga sin
+   conexión. Tarda unos 10 minutos.
+   - Todo va a `$STORE`, también la caché de uv y el Python. En `$HOME` (20 GB, 8,6
+     usados) no se deja nada.
+4. **Usar el CESGA:** en `.env`, `NFM_EJECUTOR=cesga`.
 
 ## Cómo funciona
 
@@ -55,11 +73,11 @@ orquestador (este PC, cron de systemd)        GPU (CESGA por Slurm, o este PC)
 | Pieza | Fichero | Estado |
 |---|---|---|
 | Esquema de la base de datos | `supabase/migrations/20261223182509_esquema_pipeline.sql` | aplicado y comprobado |
-| Transcripción (job 1) | `backend/pipeline/transcribir.py` | probado en local |
-| Análisis (job 2) | `backend/pipeline/analizar.py`, `llm.py`, `similitud.py` | v1 probado; v2 sin medir |
+| Transcripción (job 1) | `backend/pipeline/transcribir.py` | probado en local y en el CESGA |
+| Análisis (job 2) | `backend/pipeline/analizar.py`, `llm.py`, `similitud.py` | probado en el CESGA (versión `2026-12-24.1`) |
 | Lote en este PC | `backend/pipeline/lote.sh` | sin probar de principio a fin |
-| Jobs del CESGA | `backend/cesga/*` | sin probar |
-| Orquestador | `backend/orquestador/` | `sincronizar` y guardado probados; `enviar`, `recoger` y `resolver` sin probar de principio a fin |
+| Jobs del CESGA | `backend/cesga/*` | probados |
+| Orquestador | `backend/orquestador/` | `enviar`, `recoger`, `reanalizar` y `resolver` probados con el CESGA; `sincronizar` funciona pero YouTube lo corta |
 | Temporizador | `backend/orquestador/systemd/` | escrito, sin activar |
 
 ### Job 1: transcripción
@@ -70,6 +88,12 @@ orquestador (este PC, cron de systemd)        GPU (CESGA por Slurm, o este PC)
 - **Alineación activada.** Sin ella, un segmento con tres hablantes se asignaba
   entero a uno.
 - **pyannote community-1**, con una huella de voz de 256 dimensiones por hablante.
+- **Clips de voz:** hasta 5 fragmentos de 3–8 s por hablante, de tramos en que habla
+  solo (sin solaparse con otro y recortando 0,25 s por cada lado), uno por cada
+  quinto del episodio. Cada uno lleva su huella, calculada con el mismo modelo de
+  pyannote (WeSpeaker ResNet34). La **coherencia** de un hablante es el parecido
+  medio entre sus clips: si es baja (< 0,45), pyannote juntó dos voces. Tarda menos
+  de un segundo por episodio.
 - Las palabras se agrupan en **turnos** de un solo hablante (como mucho 30 s, cortando
   al final de frase), con los tiempos de cada palabra.
 - Carga los modelos una vez por lote y guarda cada episodio al terminarlo. Después
@@ -79,31 +103,46 @@ orquestador (este PC, cron de systemd)        GPU (CESGA por Slurm, o este PC)
 ### Job 2: análisis (Qwen3-14B en Ollama)
 
 En el CESGA, cada job arranca su propio `ollama serve` en un puerto libre, con flash
-attention y la caché KV a 8 bits.
+attention y la caché KV a 8 bits. Qwen (10,3 GB) y el modelo de embeddings (1,4 GB)
+caben juntos en la T4 (`NFM_EMBEDDINGS_GPU=1`). En una GPU de 12 GB, los embeddings
+van a la CPU con tantos hilos como núcleos tenga el job.
 
 1. **Nombres.**
-   - Las huellas de voz proponen, comparando con las de personas confirmadas en
-     otros episodios (umbral 0,6, `NFM_UMBRAL_VOZ`).
-   - Qwen lee la descripción, los primeros 5 minutos y frases sueltas de quien no
-     aparece al principio. Después llama a la herramienta `asignar_nombres` con
-     todas las etiquetas.
+   - Las huellas de voz proponen (ver «Huellas de voz»), comparando la huella media
+     y los clips del hablante con la biblioteca de cada persona confirmada en otros
+     episodios (umbral 0,6, `NFM_UMBRAL_VOZ`). Un hablante con la voz mezclada no se
+     propone, y Qwen recibe el aviso.
+   - **Pistas por código:** en la presentación y la despedida se buscan nombres en
+     posición de vocativo («…, Lola, …», «Eduardo Saldaña, ¿qué tal?», «nos
+     acompaña…») y quién habla justo después.
+   - Qwen lee la descripción, los primeros 5 minutos, esas pistas y frases sueltas
+     de quien no aparece al principio. Después llama a la herramienta
+     `asignar_nombres` con todas las etiquetas. El prompt insiste en que quien
+     pronuncia un nombre no es esa persona, y en que la sintonía no es nadie.
    - El script valida la llamada (etiquetas que existen y no repetidas) y la repite
      si no vale.
    - Un hablante se confirma solo si voz y contexto coinciden con confianza ≥ 0,75.
      Los primeros episodios, sin huellas aún, quedan como `dudosa`.
-2. **Referencias**, en tres pasos:
-   - **Extracción:** ventanas de unos 14.000 caracteres que se solapan, con salida
-     JSON de esquema fijo.
+2. **Referencias**, en cuatro pasos:
+   - **Extracción por ventanas:** fragmentos de unos 14.000 caracteres que se
+     solapan, con salida JSON de esquema fijo. Encuentra bien las obras; se descarta
+     lo que sale como «obra» sin tipo ni título, que es casi todo basura.
+   - **Frases candidatas:** una búsqueda por patrones («hicimos uno de…», «ese
+     capítulo del…», «las próximas semanas venimos con…») marca las posibles
+     menciones a episodios propios, y Qwen solo las clasifica (episodio, promesa o
+     ninguna). Sin esto, el modelo se saltaba la mitad de las menciones de pasada.
    - **Filtro de citas:** se descarta toda cita que no aparezca en la transcripción
      (al menos el 60 % de sus palabras, en orden), y el segundo se afina con los
      tiempos de las palabras.
-   - **Verificación (v2):** una segunda pasada revisa cada referencia con su
-     contexto, primero razona y después decide.
+   - **Verificación:** una segunda pasada revisa cada referencia con su contexto,
+     primero razona y después decide. Sabe que «capítulo» es «episodio». Luego se
+     quitan las repetidas, y el título y autor de una obra se toman de la descripción
+     si aparece allí («La Iglesia ortodoxa - Kallistos Ware»).
 3. **Emparejado.**
-   - **Episodios:** se buscan candidatos combinando BM25 y embeddings
-     (`qwen3-embedding:0.6b`, en CPU para no echar a Qwen de la GPU), filtrados por
+   - **Episodios:** se buscan candidatos combinando BM25 y embeddings, filtrados por
      fecha: una referencia apunta a episodios anteriores y una promesa a
-     posteriores. Qwen razona y elige uno o ninguno.
+     posteriores. Los episodios aún sin fecha cuentan como antiguos. Qwen razona y
+     elige uno o ninguno; si la respuesta se corta, se repite pidiendo brevedad.
    - **Obras:** se comparan con los enlaces de la descripción.
 
 ### Orquestador
@@ -111,6 +150,24 @@ attention y la caché KV a 8 bits.
 `python -m backend.orquestador {ciclo|sincronizar|enviar|recoger|resolver}`. `ciclo`
 hace los cuatro pasos con un cerrojo para que no se solapen dos ejecuciones. Cada
 paso se puede repetir sin romper nada: el estado está en la tabla `trabajos`.
+
+`python -m backend.orquestador reanalizar ID...` repite el análisis de episodios ya
+transcritos (tras cambiar el prompt o el modelo), sin volver a transcribir: manda un
+lote solo de análisis con la transcripción guardada en Supabase.
+
+**Revisión a mano de las voces** (`backend/orquestador/voces.py`):
+
+```
+python -m backend.orquestador voces ID                     # hablantes y clips, con enlace a YouTube en ese segundo
+python -m backend.orquestador voces ID SPEAKER_01 "Alba Leiva"
+python -m backend.orquestador voces ID SPEAKER_02 -        # no es nadie: sintonía, público...
+python -m backend.orquestador clip 123 bien                # el clip es de su hablante
+python -m backend.orquestador clip 123 descartar           # ruido, música, dos voces
+python -m backend.orquestador clip 123 "Fernando Arancón"  # el clip es de otra persona
+```
+
+Lo asignado así queda con origen `manual`: el análisis no lo toca y entra en la
+biblioteca de voces. El audio no se guarda: se escucha en YouTube.
 
 - **sincronizar:** lista el canal, inserta los episodios nuevos y completa sus
   metadatos (fecha, descripción, enlaces con su título) poco a poco. Va a 20 vídeos
@@ -124,6 +181,9 @@ paso se puede repetir sin romper nada: el estado está en la tabla `trabajos`.
   - Las referencias `dudosa` de un episodio se rehacen.
   - Las confirmadas o descartadas a mano se respetan, y lo mismo los hablantes con
     origen `manual`.
+  - Si se vuelve a transcribir un episodio, sus hablantes y clips se rehacen (otra
+    diarización puede repartir las etiquetas de otra forma). Los asignados a mano
+    pasan al nuevo hablante cuya huella se parezca (≥ 0,8).
   - Lo que falla vuelve a `pendiente`; a los 3 intentos queda en `error`.
 - **resolver:** busca las obras que no estaban en la descripción: artículos con la
   API de WordPress de El Orden Mundial y libros en Open Library. Solo enlaza si el
@@ -150,7 +210,7 @@ Se lanza cada 30 minutos. Notas:
 Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 
 - **Tablas:**
-  - `episodios`, `transcripciones`, `personas`, `hablantes`, `obras`;
+  - `episodios`, `transcripciones`, `personas`, `hablantes`, `clips`, `obras`;
   - `referencias`, de tipo `episodio`, `promesa` u `obra`;
   - `trabajos`.
 - **Transcripciones:** una fila por episodio con la transcripción en una columna
@@ -159,7 +219,10 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
   la misma transacción que hablantes y referencias. El bucket `transcripciones` queda
   vacío y se puede borrar desde el panel.
 - **Hablantes:** guardan `SPEAKER_XX`, y la persona va aparte. Corregir un nombre es
-  cambiar una fila.
+  cambiar una fila. Llevan la huella media y la coherencia de sus clips.
+- **Clips:** inicio, fin y huella de cada fragmento de voz. `persona_id` solo se pone
+  si al escucharlo es otra persona que la del hablante; `estado` es `dudosa`,
+  `confirmada` o `descartada`.
 - **Promesas:** una promesa cumplida es una promesa con `episodio_citado_id`.
 - **Acceso:**
   - RLS en todas las tablas, y nada para `anon` ni `authenticated`.
@@ -205,6 +268,84 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 
   Para usar el ejecutor local: actualizar Ollama (requiere sudo) o bajar a
   `NFM_LLM_CONTEXTO=12288`.
+
+## Huellas de voz
+
+- **Quién hace qué:** las huellas (vectores de 256 dimensiones) las saca el modelo de
+  embeddings de pyannote (WeSpeaker ResNet34), tanto la media de cada hablante como
+  la de cada clip. Las compara código (similitud coseno, `similitud.py`); Qwen solo
+  recibe la propuesta en texto («por la voz parece X (similitud 0,82)»).
+- **Biblioteca de cada persona** (`pasos._voces`): huellas medias de sus hablantes
+  confirmados, clips confirmados a mano (aunque sean de otro hablante) y clips sin
+  revisar de sus hablantes confirmados con voz coherente. Se quitan las atípicas
+  (mediana de parecido con las demás < 0,35), salvo las revisadas a mano, y se
+  eligen hasta 30 empezando por la más central y añadiendo siempre la más distinta
+  de las ya elegidas: así entran micros, estudios y directos distintos.
+- **Puntuación** de un hablante con una persona: para la huella media y cada clip,
+  el mejor parecido con la biblioteca; la puntuación es la mediana. Una persona solo
+  se asigna a un hablante, por orden, si supera el umbral y saca 0,05 a la segunda.
+- **Calibración local** (`CVFH-x7XZoM`, 118 min, diarización en la RTX 3060 en
+  257 s, clips en 0,3 s):
+  - mismo hablante, clip frente a su huella media: 0,88–0,93; clip frente a clip:
+    0,72–0,88; coherencia de los tres participantes 0,85–0,88;
+  - hablantes distintos del mismo episodio: ≤ 0,43;
+  - hablantes distintos de episodios distintos (frente a `eI2hJ16zOt0`): ≤ 0,49;
+  - una mezcla artificial de dos voces da coherencia 0,38.
+  
+  Falta medir a una misma persona en episodios distintos (prueba en marcha).
+
+## Prueba en el CESGA (T4, 2026-12-24)
+
+Episodio `eI2hJ16zOt0`, «Moscú vs Constantinopla» (2026-12-17, 86 min), lanzado con
+el orquestador (`enviar`, `recoger`, `reanalizar`, `resolver`).
+
+- **Transcripción:** 7 min. Carga del audio 14 s, Whisper 117 s, alineación 82 s y
+  pyannote 204 s. Cuatro hablantes con huella y todas las palabras con tiempo. Fallos
+  menores: a veces la primera palabra de un turno cae en el anterior, y algún
+  nombre mal escrito.
+- **Análisis:** 12 min (nombres 25 s, referencias 405 s, verificación 187 s,
+  emparejado 77 s). Unos 80.000 tokens de entrada y 8.000 de salida.
+- **Nombres:** 4 de 4. Lola y Eduardo Saldaña bien; la presentadora no se nombra
+  en el audio y queda null, igual que la sintonía. La primera versión se equivocaba
+  en 2 de 3: le ponía el nombre a quien lo pronunciaba.
+- **Referencias**, frente a la lista hecha a mano:
+  - Episodios anteriores, 5 de 5, todos emparejados con un episodio correcto o
+    plausible:
+
+    | Minuto | Mención | Emparejado |
+    |---|---|---|
+    | 3:42 y 25:32 | el de Serbia con Marc Casals | `krCo4ag-E8o` |
+    | 4:49 | «hicimos uno de la Iglesia Católica» | `aXtJhRA6qEI` (Trump vs el Papa); también valdría `apCBwjxaLO4` (Vaticano) |
+    | 35:30 | «el capítulo mítico de Rusia» | `MgPVqlI_h_k` |
+    | 48:22 | el del Imperio Otomano | `0vBzMyOvH4E` |
+    | 53:57 | el de Siria cuando cayó Asad | `-wZWAW0hcEc` |
+    | 1:17:30 | «los capítulos que hemos hecho de Israel» (plural) | `DxJxzSEtrRs` |
+
+  - Promesa: el repaso de 2026 y «El Mundo en 2027» (1:25:29), sin emparejar porque
+    aún no están publicados.
+  - Obras, 4: los libros de Kallistos Ware y Anne Applebaum, el documental «Rusia,
+    una revolución conservadora» y la película «Cónclave».
+  - Dudosas: «la santa mafia» de Maruja Mayo, y «ya lo hemos esbozado en algunos
+    episodios» (vaga), emparejada con el de Grecia.
+  - Fuera, como debe: la cuña de O2, el boletín de suscriptores y la petición de un
+    oyente.
+- **Resolver:** enlazó el libro de Kallistos Ware a Open Library. Para el de
+  Applebaum encontró la edición inglesa, pero no la enlaza porque el título no se
+  parece lo bastante.
+
+**Fallos encontrados y corregidos en la prueba:**
+
+- `bash -l` dentro de una sesión SSH al CESGA pierde el entorno (sin `/bin` en el
+  `PATH`, sin `sbatch`): el ejecutor usa `bash -c`.
+- Ollama es un módulo (`cesga/2020 ollama/0.12.9`) y hay que cargarlo sin comillas.
+- `rsync` subía `backend/downloads` (1,3 GB de audios de prueba): ahora solo van
+  `cesga/` y `pipeline/`.
+- Embeddings en CPU dentro del job: Ollama lanza un hilo por núcleo de la máquina
+  (64) aunque el job tenga 8, y se atascó. Ahora van a la GPU en el CESGA.
+- `uv` dejaba su caché (7,4 GB) y el Python en `$HOME`: ahora van a `$STORE`.
+- `resolver` fallaba con `jsonb || json`: falta un `::jsonb`.
+- El modelo da la confianza sobre 10 o 100 a veces, y rellena con «ninguno» los
+  campos vacíos: se normaliza.
 
 ## Prueba local (RTX 3060, 12 GB)
 
@@ -274,17 +415,20 @@ Se construyó leyendo la transcripción.
 
 ## Pendiente
 
-- **Probar en el CESGA** (ver «Siguiente paso»).
-- **Completar los metadatos de los 263 episodios.** `sincronizar` iba por 48 el
-  2026-12-23; con el temporizador se completan solos.
-- **Medir la v2 del análisis** frente a la referencia, y ajustar los umbrales de
-  confianza y de voz.
-- **Revisar a mano los primeros hablantes,** para tener huellas. Hace falta una forma
-  de revisar; la revisión va aparte.
-- **Probar `resolver`** con referencias reales. La búsqueda de El Orden Mundial
-  responde bien.
+- **Huellas de voz:** probarlas en el CESGA, calibrar el umbral y **revisar a mano**
+  los primeros hablantes (ver «Siguiente paso»).
+- **Completar los metadatos** de los 263 episodios: 59 con fecha el 2026-12-24.
+- **Evaluar más episodios.** Solo se ha medido uno en el CESGA; la referencia de
+  `CVFH-x7XZoM` (más abajo) sirve para el segundo.
 - **Promesas:** volver a comparar las promesas abiertas cuando entren episodios
   nuevos. Ahora solo se emparejan en el momento del análisis.
+- **`resolver`:** las películas, series y documentales no se buscan en ningún sitio;
+  los libros traducidos no se enlazan si el título cambia.
+- **Velocidad del análisis:** la verificación tarda unos 10 s por referencia y la
+  extracción por ventanas genera bastante basura. Si hace falta ir más rápido,
+  limitar la extracción por ventanas a las obras.
+- **Probar `qwen3.5:9b`** frente a `qwen3:14b`. El Ollama del CESGA (0.12.9)
+  quizá no lo soporte.
 
 ## Preparar un PC nuevo
 
@@ -305,23 +449,29 @@ lo relevante está en este documento.
 
 ## CESGA
 
-Comprobado el 2026-12-19 con consultas y `sbatch --test-only`. Todavía no se ha
-enviado ningún job desde este repositorio.
+Comprobado el 2026-12-19 y el 2026-12-24.
 
 - Cuenta educativa (`xuedu`). Las A100 se rechazan (`Invalid qos specification`);
   las T4 de la partición `viz` se aceptan:
   `-p viz --gres=gpu:t4:1 -c 8 --mem=32G -t 08:00:00`.
 - Límites de `viz`: 8 h por job, 1 GPU a la vez y 2 jobs como máximo entre activos y
   en cola. Por eso se envían lotes y no un job por episodio.
-- Espacio: `$STORE` 500 GB (entorno y modelos), `$LUSTRE` 200 GB (lotes), `$HOME`
-  20 GB con 8,6 usados.
+- Nodos T4: 64 núcleos y 250–500 GB de RAM; unos tienen una T4 y otros dos. Driver
+  580 (CUDA 13.0), así que vale el torch de CUDA 12.8. Los nodos tienen internet,
+  aunque los jobs no lo usan (`HF_HUB_OFFLINE=1`).
+- El curso enseña `srun -p viz --gres=gpu:t4:1 --cpus-per-task=16 --mem=64G
+  --time=01:00:00 --pty bash`: una sesión interactiva que ocupa la GPU mientras está
+  abierta. Solo para depurar; el pipeline usa `sbatch`.
+- Espacio: `$STORE` 500 GB (entorno y modelos, unos 20 GB), `$LUSTRE` 200 GB (lotes,
+  se borran al recogerlos), `$HOME` 20 GB con 8,6 usados.
+- Hay 8,5 GB de modelos de Ollama de una prueba anterior del usuario en `~/ollama`.
+  El pipeline no los usa: se pueden borrar para liberar `$HOME`.
 - El `python3` por defecto es 3.7.8; `preparar_entorno.sh` instala su propio Python
-  3.12 con uv. Hay módulos de `cuda`, `ffmpeg`, `pytorch` y `apptainer`.
-- Ollama viene instalado y el usuario ya probó a descargar y arrancar `qwen3:14b`.
-- No se sabe si los nodos de `viz` tienen internet. Los jobs no lo necesitan: los
-  modelos se descargan en el nodo de login y los jobs corren con `HF_HUB_OFFLINE=1`.
-  pyannote necesita un token de Hugging Face con las condiciones aceptadas, solo al
-  preparar el entorno.
+  3.12 con uv.
+- Ollama es un módulo: `module load cesga/2020 ollama/0.12.9`, con versiones desde
+  la 0.3.12. Hay que cargarlo sin comillas, porque son dos módulos.
+- `bash -l` dentro de una sesión SSH pierde el entorno del CESGA. Las órdenes
+  remotas van con `bash -c`, que ya trae `module`, `$STORE` y Slurm.
 
 ## Por decidir
 

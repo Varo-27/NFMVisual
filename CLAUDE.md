@@ -37,7 +37,9 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
   - `backend/cesga/`: entorno y jobs de Slurm.
 - La base de datos está montada (`supabase/migrations/`) y tiene la lista de los
   263 episodios.
-- Siguiente paso: la primera prueba en el CESGA, que espera al acceso por SSH.
+- El pipeline funciona de principio a fin en el CESGA (prueba del 2026-12-24 con
+  un episodio). Las huellas de voz por clips están implementadas y en prueba.
+  Siguiente paso: revisar a mano los primeros hablantes (`voces`).
 - El frontend (Astro + Svelte) es un prototipo con datos de ejemplo cuyo diseño
   no gustó.
 
