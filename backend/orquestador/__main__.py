@@ -1,5 +1,7 @@
 """Uso:  python -m backend.orquestador {ciclo|sincronizar|enviar|recoger|resolver}
         python -m backend.orquestador reanalizar YOUTUBE_ID [YOUTUBE_ID...]
+        python -m backend.orquestador voces YOUTUBE_ID [SPEAKER_XX NOMBRE|-]
+        python -m backend.orquestador clip CLIP_ID bien|descartar|NOMBRE
 
 `ciclo` es lo que lanza el temporizador: recoge, sincroniza (como mucho una vez
 cada 12 h), envía y resuelve. Un cerrojo impide que se solapen dos ciclos.
@@ -13,7 +15,7 @@ import time
 
 from backend.pipeline.comun import leer_json, escribir_json, log
 
-from . import config, pasos, resolver
+from . import config, pasos, resolver, voces
 
 
 def ciclo(cfg: config.Config) -> None:
@@ -54,6 +56,15 @@ def main() -> None:
         if len(sys.argv) < 3:
             raise SystemExit(__doc__)
         pasos.reanalizar(cfg, sys.argv[2:])
+        return
+    if orden == "voces" and len(sys.argv) == 3:
+        voces.listar(cfg, sys.argv[2])
+        return
+    if orden == "voces" and len(sys.argv) == 5:
+        voces.asignar(cfg, *sys.argv[2:5])
+        return
+    if orden == "clip" and len(sys.argv) == 4 and sys.argv[2].isdigit():
+        voces.clip(cfg, int(sys.argv[2]), sys.argv[3])
         return
     pasos_sueltos = {"sincronizar": pasos.sincronizar, "enviar": pasos.enviar,
                      "recoger": pasos.recoger, "resolver": resolver.resolver, "ciclo": ciclo}

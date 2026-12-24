@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 
 from backend.pipeline.comun import escribir_json, leer_json, log
+from backend.pipeline.similitud import COHERENCIA_MIN, biblioteca, mas_parecido
 
 from . import youtube
 from .bd import Json, conexion, vector
@@ -84,17 +85,44 @@ def _catalogo(con) -> list[dict]:
 
 
 def _voces(con) -> dict:
-    """Huellas de los hablantes confirmados, como mucho 20 por persona (las más recientes)."""
+    """La biblioteca de voces de cada persona para reconocerla en episodios nuevos.
+
+    Entran las huellas medias de sus hablantes confirmados, los clips que alguien
+    confirmó escuchando (aunque sean de otro hablante) y los clips sin revisar de
+    sus hablantes confirmados que suenan a una sola voz. Los descartados, nunca.
+    De todo eso se eligen las huellas más variadas (similitud.biblioteca).
+    """
     filas = con.execute(
-        """select nombre, huellas from (
-             select p.nombre, array_agg(h.huella::text order by h.id desc) as huellas
-             from hablantes h join personas p on p.id = h.persona_id
-             where h.estado = 'confirmada' and h.huella is not null group by p.nombre) t"""
+        """select p.nombre, v.huella::text as huella, v.revisada
+           from (
+             select h.persona_id, h.huella, h.origen = 'manual' as revisada
+             from hablantes h
+             where h.estado = 'confirmada' and h.persona_id is not null and h.huella is not null
+             union all
+             select coalesce(c.persona_id, h.persona_id), c.huella, true
+             from clips c join hablantes h on h.id = c.hablante_id
+             where c.estado = 'confirmada' and coalesce(c.persona_id, h.persona_id) is not null
+             union all
+             select h.persona_id, c.huella, false
+             from clips c join hablantes h on h.id = c.hablante_id
+             where c.estado = 'dudosa' and c.persona_id is null and h.estado = 'confirmada'
+               and h.persona_id is not null and coalesce(h.coherencia, 1) >= %s
+           ) v join personas p on p.id = v.persona_id
+           order by p.nombre""",
+        (COHERENCIA_MIN,),
     ).fetchall()
-    return {"personas": [{"nombre": f["nombre"], "huellas": [json.loads(x) for x in f["huellas"][:20]]} for f in filas]}
+    por_persona: dict[str, list] = {}
+    for f in filas:
+        por_persona.setdefault(f["nombre"], []).append((json.loads(f["huella"]), f["revisada"]))
+    return {"personas": [
+        {"nombre": nombre, "huellas": biblioteca([h for h, _ in hs], [r for _, r in hs])}
+        for nombre, hs in por_persona.items()
+    ]}
 
 
-def enviar(cfg: Config) -> None:
+def enviar(cfg: Config, solo_analisis: list[str] | None = None) -> None:
+    """Prepara y lanza un lote. Con solo_analisis (youtube_ids) manda solo el
+    análisis de esos episodios, ya transcritos: para repetirlo tras cambiar el prompt."""
     ejecutor = crear(cfg)
     with conexion(cfg.bd_url) as con:
         enviados = [f["id_externo"] for f in con.execute(
@@ -244,12 +272,32 @@ def guardar_transcripcion(con, episodio_id: int, datos: dict) -> None:
            on conflict (episodio_id) do update set datos = excluded.datos, analisis = null, creado_en = now()""",
         (episodio_id, Json(datos)),
     )
+    # Otra diarización puede repartir las etiquetas de otra forma: los hablantes se
+    # rehacen y solo se conservan los asignados a mano, llevados al nuevo hablante
+    # cuya voz se parezca.
+    manuales = con.execute(
+        """select persona_id, huella::text as huella from hablantes
+           where episodio_id = %s and origen = 'manual' and huella is not null""", (episodio_id,)).fetchall()
+    con.execute("delete from hablantes where episodio_id = %s", (episodio_id,))
     for etiqueta, h in datos["hablantes"].items():
-        con.execute(
-            """insert into hablantes (episodio_id, etiqueta, segundos, huella) values (%s, %s, %s, %s::extensions.vector)
-               on conflict (episodio_id, etiqueta) do update set segundos = excluded.segundos, huella = excluded.huella""",
-            (episodio_id, etiqueta, h["segundos"], vector(h.get("huella"))),
-        )
+        hablante_id = con.execute(
+            """insert into hablantes (episodio_id, etiqueta, segundos, huella, coherencia)
+               values (%s, %s, %s, %s::extensions.vector, %s) returning id""",
+            (episodio_id, etiqueta, h["segundos"], vector(h.get("huella")), h.get("coherencia")),
+        ).fetchone()["id"]
+        with con.cursor() as cur:
+            cur.executemany(
+                "insert into clips (hablante_id, inicio, fin, huella) values (%s, %s, %s, %s::extensions.vector)",
+                [(hablante_id, c["inicio"], c["fin"], vector(c["huella"])) for c in h.get("clips") or []],
+            )
+    nuevos = {e: h["huella"] for e, h in datos["hablantes"].items() if h.get("huella")}
+    for m in manuales:
+        etiqueta, sim = mas_parecido(json.loads(m["huella"]), nuevos)
+        if etiqueta and sim >= 0.8:
+            con.execute(
+                """update hablantes set persona_id = %s, origen = 'manual', confianza = 1, estado = 'confirmada'
+                   where episodio_id = %s and etiqueta = %s""", (m["persona_id"], episodio_id, etiqueta))
+            del nuevos[etiqueta]
     # Si había análisis de una transcripción anterior, ya no vale.
     con.execute(
         """insert into trabajos (episodio_id, tipo) values (%s, 'analisis')

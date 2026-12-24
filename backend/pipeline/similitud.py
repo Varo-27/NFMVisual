@@ -25,25 +25,85 @@ def _unitario(v: np.ndarray) -> np.ndarray:
     return v / np.where(n == 0, 1, n)
 
 
+COHERENCIA_MIN = 0.45  # por debajo, los clips de un hablante no parecen de una sola voz
+ATIPICA = 0.35  # una huella que se parece menos que esto (mediana) a las demás de su persona sobra
+
+
+def mas_parecido(huella: list[float], candidatas: dict[str, list[float]]) -> tuple[str | None, float]:
+    """La etiqueta de la huella más parecida y su similitud coseno."""
+    if not candidatas:
+        return None, 0.0
+    etiquetas = list(candidatas)
+    sims = _unitario(np.array([candidatas[e] for e in etiquetas], dtype=np.float32)) @ _unitario(
+        np.array(huella, dtype=np.float32))
+    i = int(sims.argmax())
+    return etiquetas[i], float(sims[i])
+
+
+def biblioteca(huellas: list[list[float]], fijas: list[bool] | None = None, n: int = 30) -> list[list[float]]:
+    """Elige hasta n huellas de una persona que cubran sus distintas voces.
+
+    Quita las atípicas (seguramente de otra persona colada en el hablante), salvo
+    las fijas, que alguien revisó escuchando. Del resto, empieza por la más central
+    y va añadiendo la más distinta de las ya elegidas: así entran micros, estudios y
+    directos en vez de veinte huellas casi iguales del mismo plató.
+    """
+    if not huellas:
+        return []
+    fijas = fijas or [False] * len(huellas)
+    V = _unitario(np.array(huellas, dtype=np.float32))
+    validas = list(range(len(V)))
+    if len(V) >= 3:
+        sims = V @ V.T
+        np.fill_diagonal(sims, np.nan)
+        parecido = np.nanmedian(sims, axis=1)  # a las demás huellas, sin contarse a sí misma
+        validas = [i for i in validas if fijas[i] or parecido[i] >= ATIPICA]
+    V = V[validas]
+    if len(V) <= n:
+        return [huellas[i] for i in validas]
+    sims = V @ V.T
+    elegidas = [int(sims.mean(axis=1).argmax())]
+    cercania = sims[elegidas[0]].copy()
+    while len(elegidas) < n:
+        k = int(cercania.argmin())
+        elegidas.append(k)
+        cercania = np.maximum(cercania, sims[k])
+    return [huellas[validas[k]] for k in elegidas]
+
+
+def consultas_voz(hablante: dict) -> list[list[float]]:
+    """Las huellas con que se busca a un hablante: la media y la de cada clip."""
+    return [v for v in [hablante.get("huella"), *(c["huella"] for c in hablante.get("clips") or [])] if v]
+
+
 def proponer_por_voz(
     hablantes: dict[str, dict], personas: list[dict], umbral: float, margen: float = 0.05
 ) -> dict[str, dict]:
-    """Empareja cada SPEAKER_XX con la persona de huella más parecida.
+    """Empareja cada SPEAKER_XX con la persona de voz más parecida.
 
-    personas: [{"nombre": ..., "huellas": [[...256...], ...]}]. Se compara con cada
-    huella guardada y se toma la mejor, porque la voz cambia con el micro y el
-    estudio. Una persona solo puede ser un hablante: se asigna por orden de
-    similitud. Devuelve {etiqueta: {"nombre", "similitud"}} solo para las que
-    superan el umbral y sacan ventaja a la segunda opción.
+    personas: [{"nombre": ..., "huellas": [[...256...], ...]}], la biblioteca de cada
+    una (huellas medias de otros episodios y clips sueltos). Se busca con la huella
+    media del hablante y con la de cada uno de sus clips; con cada una se toma la
+    mejor de la biblioteca, porque la voz cambia con el micro y el estudio, y la
+    puntuación es la mediana: un clip parecido por casualidad no basta.
+
+    Los hablantes cuyos clips no se parecen entre sí (coherencia baja: dos voces
+    juntas) no se proponen. Una persona solo puede ser un hablante: se asigna por
+    orden de similitud. Devuelve {etiqueta: {"nombre", "similitud"}} solo para las
+    que superan el umbral y sacan ventaja a la segunda opción.
     """
-    etiquetas = [h for h, d in hablantes.items() if d.get("huella")]
+    etiquetas = [
+        h for h, d in hablantes.items()
+        if d.get("huella") and (d.get("coherencia") is None or d["coherencia"] >= COHERENCIA_MIN)
+    ]
     if not etiquetas or not personas:
         return {}
-    H = _unitario(np.array([hablantes[h]["huella"] for h in etiquetas], dtype=np.float32))
+    bibliotecas = [_unitario(np.array(p["huellas"], dtype=np.float32)) for p in personas]
     puntuaciones = np.zeros((len(etiquetas), len(personas)), dtype=np.float32)
-    for j, p in enumerate(personas):
-        P = _unitario(np.array(p["huellas"], dtype=np.float32))
-        puntuaciones[:, j] = (H @ P.T).max(axis=1)
+    for i, h in enumerate(etiquetas):
+        Q = _unitario(np.array(consultas_voz(hablantes[h]), dtype=np.float32))
+        for j, P in enumerate(bibliotecas):
+            puntuaciones[i, j] = np.median((Q @ P.T).max(axis=1))
 
     propuesta: dict[str, dict] = {}
     usados_h, usados_p = set(), set()

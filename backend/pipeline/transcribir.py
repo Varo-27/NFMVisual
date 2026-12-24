@@ -88,6 +88,87 @@ def construir_turnos(segmentos: list[dict]) -> list[dict]:
     return turnos
 
 
+# ------------------------------------------------------------------ clips de voz
+# Además de la huella media de cada hablante, unos pocos fragmentos suyos con su
+# propia huella: cubren micros y momentos distintos, sirven para revisar escuchando
+# (el vídeo de YouTube en ese segundo) y, si no se parecen entre sí, delatan que
+# pyannote juntó dos voces en una etiqueta.
+
+CLIPS_POR_HABLANTE = 5
+LARGO_CLIP = 8.0
+MINIMO_CLIP = 3.0
+
+
+def _unir(tramos: list[tuple[float, float]], hueco: float = 0.0) -> list[tuple[float, float]]:
+    unidos: list[list[float]] = []
+    for a, b in sorted(tramos):
+        if unidos and a <= unidos[-1][1] + hueco:
+            unidos[-1][1] = max(unidos[-1][1], b)
+        else:
+            unidos.append([a, b])
+    return [(a, b) for a, b in unidos]
+
+
+def _restar(tramos: list[tuple[float, float]], quitar: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    resultado = []
+    for a, b in tramos:
+        trozos = [(a, b)]
+        for qa, qb in quitar:
+            if qb <= a or qa >= b:
+                continue
+            trozos = [t for x, y in trozos for t in ((x, min(y, qa)), (max(x, qb), y)) if t[1] - t[0] > 0]
+        resultado.extend(trozos)
+    return resultado
+
+
+def tramos_limpios(segmentos: list[tuple[float, float, str]], margen: float = 0.25) -> dict[str, list[tuple[float, float]]]:
+    """Por hablante, los tramos en que habla él solo (sin solaparse con otro),
+    recortados un poco por los bordes, donde la diarización es menos fiable."""
+    limpios = {}
+    for h in {s for _, _, s in segmentos}:
+        propios = _unir([(a, b) for a, b, s in segmentos if s == h], hueco=0.3)
+        ajenos = _unir([(a, b) for a, b, s in segmentos if s != h])
+        limpios[h] = [(a + margen, b - margen) for a, b in _restar(propios, ajenos) if b - a > 2 * margen]
+    return limpios
+
+
+def elegir_clips(tramos: list[tuple[float, float]], duracion: float, n: int = CLIPS_POR_HABLANTE,
+                 largo: float = LARGO_CLIP, minimo: float = MINIMO_CLIP) -> list[tuple[float, float]]:
+    """Hasta n clips de como mucho `largo` segundos, repartidos por el episodio: se
+    divide en n franjas y en cada una se toma el tramo limpio más largo."""
+    utiles = [t for t in tramos if t[1] - t[0] >= minimo]
+    elegidos: list[tuple[float, float]] = []
+    for k in range(n):
+        f0, f1 = duracion * k / n, duracion * (k + 1) / n
+        franja = [t for t in utiles if f0 <= (t[0] + t[1]) / 2 < f1]
+        if franja:
+            elegidos.append(max(franja, key=lambda t: t[1] - t[0]))
+    for t in sorted(utiles, key=lambda t: t[0] - t[1]):  # franjas vacías: los más largos
+        if len(elegidos) >= n:
+            break
+        if t not in elegidos:
+            elegidos.append(t)
+    clips = []
+    for a, b in sorted(elegidos):
+        if b - a > largo:
+            centro = (a + b) / 2
+            a, b = centro - largo / 2, centro + largo / 2
+        clips.append((round(a, 2), round(b, 2)))
+    return clips
+
+
+def coherencia(vectores: list[list[float]]) -> float | None:
+    """Similitud coseno media entre los clips de un hablante (None si hay menos de 2)."""
+    import numpy as np
+
+    if len(vectores) < 2:
+        return None
+    v = np.array(vectores, dtype=np.float32)
+    v /= np.linalg.norm(v, axis=1, keepdims=True).clip(min=1e-9)
+    sim = v @ v.T
+    return round(float(sim[np.triu_indices(len(v), 1)].mean()), 3)
+
+
 class Transcriptor:
     def __init__(self, modelo: str, batch: int, device: str = "cuda") -> None:
         import torch
@@ -117,6 +198,26 @@ class Transcriptor:
             "whisperx": version("whisperx"),
         }
 
+    def clips(self, audio, df, duracion: float) -> dict[str, list[dict]]:
+        """Clips de voz limpia de cada hablante con su huella, calculada con el mismo
+        modelo de embeddings que usa pyannote para las huellas medias."""
+        import numpy as np
+        import torch
+
+        segmentos = list(zip(df["start"].astype(float), df["end"].astype(float), df["speaker"], strict=True))
+        embedder = self.diarizador.model._embedding
+        resultado: dict[str, list[dict]] = {}
+        for h, tramos in tramos_limpios(segmentos).items():
+            suyos = []
+            for a, b in elegir_clips(tramos, duracion):
+                trozo = np.ascontiguousarray(audio[int(a * 16000) : int(b * 16000)], dtype=np.float32)
+                with torch.inference_mode():
+                    vector = embedder(torch.from_numpy(trozo)[None, None])[0]
+                if np.isfinite(vector).all():
+                    suyos.append({"inicio": a, "fin": b, "huella": [round(float(x), 5) for x in vector]})
+            resultado[h] = suyos
+        return resultado
+
     def procesar(self, audio_path: Path, episodio: dict, pista: bool = True) -> dict:
         import torch
 
@@ -143,10 +244,17 @@ class Transcriptor:
             torch.cuda.empty_cache()
 
         segundos = (df["end"] - df["start"]).groupby(df["speaker"]).sum().to_dict()
-        hablantes = {
-            h: {"segundos": round(float(segundos.get(h, 0.0)), 1), "huella": [round(x, 5) for x in (huellas or {}).get(h, [])]}
-            for h in sorted(set(df["speaker"]))
-        }
+        with reloj.medir("clips"):
+            clips = self.clips(audio, df, duracion)
+        hablantes = {}
+        for h in sorted(set(df["speaker"])):
+            suyos = clips.get(h, [])
+            hablantes[h] = {
+                "segundos": round(float(segundos.get(h, 0.0)), 1),
+                "huella": [round(x, 5) for x in (huellas or {}).get(h, [])],
+                "clips": suyos,
+                "coherencia": coherencia([c["huella"] for c in suyos]),
+            }
         return {
             "youtube_id": episodio["youtube_id"],
             "duracion_s": round(duracion, 1),
