@@ -5,3 +5,6 @@ backend/outputs
 .env
 backend/datos/
 __pycache__/
+
+# Grafo del codigo generado por graphify
+graphify-out/
