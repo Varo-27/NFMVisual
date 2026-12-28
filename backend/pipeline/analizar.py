@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .comun import Reloj, escribir_json, leer_json, log, mmss, normalizar
 from .llm import Ollama
-from .similitud import COHERENCIA_MIN, Buscador, localizar_cita, proponer_por_voz
+from .similitud import Buscador, localizar_cita, proponer_por_voz
 
 VERSION_PROMPT = "2026-12-24.1"
 MINUTOS_PRESENTACION = 5
@@ -242,11 +242,6 @@ def validar_nombres(argumentos: dict, etiquetas: list[str]) -> tuple[dict, list[
     return resultado, errores
 
 
-def mezclado(hablante: dict) -> bool:
-    """Sus clips suenan a voces distintas: pyannote juntó a dos personas."""
-    return hablante.get("coherencia") is not None and hablante["coherencia"] < COHERENCIA_MIN
-
-
 def mismo_nombre(a: str, b: str) -> bool:
     """«Lola» y «Lola Ilina» son la misma persona: un nombre contiene al otro."""
     x, y = set(normalizar(a).split()), set(normalizar(b).split())
@@ -269,7 +264,6 @@ def nombrar(llm: Ollama, ep: dict, trans: dict, personas: list[dict]) -> dict:
         + "\n".join(
             f"- {h}: {hablantes[h]['segundos'] / 60:.1f} min"
             + (f"; por la voz parece {voz[h]['nombre']} (similitud {voz[h]['similitud']})" if h in voz else "")
-            + ("; su voz no es uniforme: puede que mezcle a dos personas" if mezclado(hablantes[h]) else "")
             for h in etiquetas
         )
     )

@@ -1,7 +1,6 @@
 """Uso:  python -m backend.orquestador {ciclo|sincronizar|enviar|recoger|resolver}
         python -m backend.orquestador reanalizar YOUTUBE_ID [YOUTUBE_ID...]
         python -m backend.orquestador voces YOUTUBE_ID [SPEAKER_XX NOMBRE|-]
-        python -m backend.orquestador clip CLIP_ID bien|descartar|NOMBRE
         python -m backend.orquestador episodios [RUTA]
 
 `episodios` guarda la lista completa del feed RSS del podcast (título, fecha y
@@ -85,9 +84,6 @@ def main() -> None:
         return
     if orden == "voces" and len(sys.argv) == 5:
         voces.asignar(cfg, *sys.argv[2:5])
-        return
-    if orden == "clip" and len(sys.argv) == 4 and sys.argv[2].isdigit():
-        voces.clip(cfg, int(sys.argv[2]), sys.argv[3])
         return
     pasos_sueltos = {"sincronizar": pasos.sincronizar, "enviar": pasos.enviar,
                      "recoger": pasos.recoger, "resolver": resolver.resolver, "ciclo": ciclo}

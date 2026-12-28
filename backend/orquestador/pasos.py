@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from backend.pipeline.comun import escribir_json, leer_json, log
-from backend.pipeline.similitud import COHERENCIA_MIN, biblioteca, mas_parecido
+from backend.pipeline.similitud import biblioteca, mas_parecido
 
 from . import youtube
 from .bd import Json, conexion, vector
@@ -85,32 +85,14 @@ def _catalogo(con) -> list[dict]:
 
 
 def _voces(con) -> dict:
-    """La biblioteca de voces de cada persona para reconocerla en episodios nuevos.
-
-    Entran las huellas medias de sus hablantes confirmados, los clips que alguien
-    confirmó escuchando (aunque sean de otro hablante) y los clips sin revisar de
-    sus hablantes confirmados que suenan a una sola voz. Los descartados, nunca.
-    De todo eso se eligen las huellas más variadas (similitud.biblioteca).
-    """
+    """La biblioteca de voces de cada persona para reconocerla en episodios nuevos: sus
+    huellas confirmadas, una por episodio. Si hay muchas, similitud.biblioteca elige
+    las más variadas."""
     filas = con.execute(
-        """select p.nombre, v.huella::text as huella, v.revisada
-           from (
-             select h.persona_id, h.huella, h.origen = 'manual' as revisada
-             from hablantes h
-             where h.estado = 'confirmada' and h.persona_id is not null and h.huella is not null
-             union all
-             select coalesce(c.persona_id, h.persona_id), c.huella, true
-             from clips c join hablantes h on h.id = c.hablante_id
-             where c.estado = 'confirmada' and coalesce(c.persona_id, h.persona_id) is not null
-             union all
-             select h.persona_id, c.huella, false
-             from clips c join hablantes h on h.id = c.hablante_id
-             where c.estado = 'dudosa' and c.persona_id is null and h.estado = 'confirmada'
-               and h.persona_id is not null and coalesce(h.coherencia, 1) >= %s
-           ) v join personas p on p.id = v.persona_id
-           order by p.nombre""",
-        (COHERENCIA_MIN,),
-    ).fetchall()
+        """select p.nombre, h.huella::text as huella, h.origen = 'manual' as revisada
+           from huellas h join personas p on p.id = h.persona_id
+           where h.estado = 'confirmada' and h.huella is not null
+           order by p.nombre, h.id""").fetchall()
     por_persona: dict[str, list] = {}
     for f in filas:
         por_persona.setdefault(f["nombre"], []).append((json.loads(f["huella"]), f["revisada"]))
@@ -125,8 +107,8 @@ def enviar(cfg: Config, solo_analisis: list[str] | None = None) -> None:
     análisis de esos episodios, ya transcritos: para repetirlo tras cambiar el prompt."""
     ejecutor = crear(cfg)
     with conexion(cfg.bd_url) as con:
-        enviados = [f["id_externo"] for f in con.execute(
-            "select distinct id_externo from trabajos where estado = 'enviado' and id_externo is not null")]
+        enviados = [f["externo_id"] for f in con.execute(
+            "select distinct externo_id from trabajos where estado = 'enviado' and externo_id is not null")]
         if ejecutor.huecos(enviados) == 0:
             log("El ejecutor está ocupado: no envío nada")
             return
@@ -179,20 +161,20 @@ def enviar(cfg: Config, solo_analisis: list[str] | None = None) -> None:
         escribir_json(lote_dir / "lote.json", {"nombre": nombre, "episodios": [e for _, e in episodios]})
         escribir_json(lote_dir / "catalogo.json", _catalogo(con))
         escribir_json(lote_dir / "voces.json", _voces(con))
-        id_externo = ejecutor.enviar(lote_dir, etapas)
+        externo_id = ejecutor.enviar(lote_dir, etapas)
         if cfg.ejecutor != "local":
             shutil.rmtree(lote_dir / "audio", ignore_errors=True)  # ya está en el cluster
         ids = [i for i, _ in episodios]
         for etapa in etapas:
             con.execute(
-                """insert into trabajos (episodio_id, tipo, estado, lote, id_externo, intentos)
+                """insert into trabajos (episodio_id, tipo, estado, lote, externo_id, intentos)
                    select unnest(%s::bigint[]), %s, 'enviado', %s, %s, 1
                    on conflict (episodio_id, tipo) do update set estado = 'enviado', lote = excluded.lote,
-                     id_externo = excluded.id_externo, intentos = trabajos.intentos + 1, error = null, actualizado_en = now()""",
-                (ids, etapa, nombre, id_externo),
+                     externo_id = excluded.externo_id, intentos = trabajos.intentos + 1, error = null, actualizado_en = now()""",
+                (ids, etapa, nombre, externo_id),
             )
         con.commit()
-    log(f"Lote {nombre} enviado ({id_externo}): {len(episodios)} episodios, etapas {etapas}")
+    log(f"Lote {nombre} enviado ({externo_id}): {len(episodios)} episodios, etapas {etapas}")
 
 
 def reanalizar(cfg: Config, youtube_ids: list[str]) -> None:
@@ -224,10 +206,10 @@ def recoger(cfg: Config) -> None:
     ejecutor = crear(cfg)
     with conexion(cfg.bd_url) as con:
         lotes = con.execute(
-            "select distinct lote, id_externo from trabajos where estado = 'enviado' and lote is not null").fetchall()
+            "select distinct lote, externo_id from trabajos where estado = 'enviado' and lote is not null").fetchall()
         for fila in lotes:
             lote_dir = cfg.datos / "lotes" / fila["lote"]
-            estado = ejecutor.estado(fila["id_externo"], lote_dir)
+            estado = ejecutor.estado(fila["externo_id"], lote_dir)
             if estado == CORRIENDO:
                 log(f"Lote {fila['lote']}: sigue en marcha")
                 continue
@@ -266,38 +248,40 @@ def recoger(cfg: Config) -> None:
             log(f"Lote {fila['lote']} recogido ({estado})")
 
 
+def _fragmento(h: dict) -> tuple[float | None, float | None]:
+    """El fragmento que se escucha para revisar la voz. Las transcripciones anteriores al
+    2026-12-28 traen la huella media y varios clips: se escucha el más largo."""
+    if h.get("clips"):
+        h = max(h["clips"], key=lambda c: c["fin"] - c["inicio"])
+    return h.get("inicio"), h.get("fin")
+
+
 def guardar_transcripcion(con, episodio_id: int, datos: dict) -> None:
     con.execute(
         """insert into transcripciones (episodio_id, datos) values (%s, %s)
            on conflict (episodio_id) do update set datos = excluded.datos, analisis = null, creado_en = now()""",
         (episodio_id, Json(datos)),
     )
-    # Otra diarización puede repartir las etiquetas de otra forma: los hablantes se
-    # rehacen y solo se conservan los asignados a mano, llevados al nuevo hablante
-    # cuya voz se parezca.
+    # Otra diarización puede repartir las etiquetas de otra forma: las huellas se rehacen
+    # y solo se conserva lo revisado a mano, llevado a la nueva voz que más se parezca.
     manuales = con.execute(
-        """select persona_id, huella::text as huella from hablantes
+        """select persona_id, estado, huella::text as huella from huellas
            where episodio_id = %s and origen = 'manual' and huella is not null""", (episodio_id,)).fetchall()
-    con.execute("delete from hablantes where episodio_id = %s", (episodio_id,))
+    con.execute("delete from huellas where episodio_id = %s", (episodio_id,))
     for etiqueta, h in datos["hablantes"].items():
-        hablante_id = con.execute(
-            """insert into hablantes (episodio_id, etiqueta, segundos, huella, coherencia)
-               values (%s, %s, %s, %s::extensions.vector, %s) returning id""",
-            (episodio_id, etiqueta, h["segundos"], vector(h.get("huella")), h.get("coherencia")),
-        ).fetchone()["id"]
-        with con.cursor() as cur:
-            cur.executemany(
-                "insert into clips (hablante_id, inicio, fin, huella) values (%s, %s, %s, %s::extensions.vector)",
-                [(hablante_id, c["inicio"], c["fin"], vector(c["huella"])) for c in h.get("clips") or []],
-            )
-    nuevos = {e: h["huella"] for e, h in datos["hablantes"].items() if h.get("huella")}
+        inicio, fin = _fragmento(h)
+        con.execute(
+            """insert into huellas (episodio_id, etiqueta, inicio, fin, huella, segundos)
+               values (%s, %s, %s, %s, %s::extensions.vector, %s)""",
+            (episodio_id, etiqueta, inicio, fin, vector(h.get("huella")), h["segundos"]))
+    nuevas = {e: h["huella"] for e, h in datos["hablantes"].items() if h.get("huella")}
     for m in manuales:
-        etiqueta, sim = mas_parecido(json.loads(m["huella"]), nuevos)
-        if etiqueta and sim >= 0.8:
+        etiqueta, sim = mas_parecido(json.loads(m["huella"]), nuevas)
+        if etiqueta and sim >= 0.7:
             con.execute(
-                """update hablantes set persona_id = %s, origen = 'manual', confianza = 1, estado = 'confirmada'
-                   where episodio_id = %s and etiqueta = %s""", (m["persona_id"], episodio_id, etiqueta))
-            del nuevos[etiqueta]
+                """update huellas set persona_id = %s, origen = 'manual', confianza = 1, estado = %s
+                   where episodio_id = %s and etiqueta = %s""", (m["persona_id"], m["estado"], episodio_id, etiqueta))
+            del nuevas[etiqueta]
     # Si había análisis de una transcripción anterior, ya no vale.
     con.execute(
         """insert into trabajos (episodio_id, tipo) values (%s, 'analisis')
@@ -341,7 +325,7 @@ def guardar_analisis(con, episodio_id: int, datos: dict) -> None:
         # Se confirma solo si la voz y el contexto coinciden con buena similitud.
         estado = "confirmada" if h["origen"] == "voz" and h["acuerdo"] and h["confianza"] >= 0.75 else "dudosa"
         con.execute(
-            """update hablantes set persona_id = %s, origen = %s, confianza = %s, estado = %s
+            """update huellas set persona_id = %s, origen = %s, confianza = %s, estado = %s
                where episodio_id = %s and etiqueta = %s and origen is distinct from 'manual'""",
             (persona, h["origen"], h["confianza"], estado, episodio_id, etiqueta),
         )

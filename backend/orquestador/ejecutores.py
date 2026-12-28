@@ -34,11 +34,11 @@ class Local:
         )
         return str(p.pid)
 
-    def estado(self, id_externo: str, lote_dir: Path) -> str:
+    def estado(self, externo_id: str, lote_dir: Path) -> str:
         fin = lote_dir / "salida" / "terminado"
         if fin.exists():
             return TERMINADO if fin.read_text().strip() == "0" else FALLIDO
-        return CORRIENDO if self._vivo(id_externo) else FALLIDO
+        return CORRIENDO if self._vivo(externo_id) else FALLIDO
 
     def traer(self, lote_dir: Path) -> None:
         pass  # ya está aquí
@@ -119,8 +119,8 @@ class Cesga:
                                  f"{r['base']}/codigo/backend/cesga/analizar.sbatch").split(";")[0])
         return ",".join(ids)
 
-    def estado(self, id_externo: str, lote_dir: Path) -> str:
-        salida = self._ssh(f"sacct -n -P -X -j {id_externo} -o State")
+    def estado(self, externo_id: str, lote_dir: Path) -> str:
+        salida = self._ssh(f"sacct -n -P -X -j {externo_id} -o State")
         estados = [s.split()[0] for s in salida.splitlines() if s.strip()]
         if not estados or any(s in ("PENDING", "RUNNING", "REQUEUED", "CONFIGURING", "COMPLETING") for s in estados):
             return CORRIENDO

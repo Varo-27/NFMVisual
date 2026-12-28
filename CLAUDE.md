@@ -38,8 +38,8 @@ aparezcan mientras se escucha y, con todo conectado, poder verlo como un grafo.
 - La base de datos está montada (`supabase/migrations/`) y tiene la lista de los
   263 episodios.
 - El pipeline funciona de principio a fin en el CESGA (prueba del 2026-12-24 con
-  un episodio). Las huellas de voz por clips están implementadas y en prueba.
-  Siguiente paso: revisar a mano los primeros hablantes (`voces`).
+  un episodio). Cada voz tiene una huella por episodio (`personas` y `huellas`).
+  Siguiente paso: recoger el último lote y revisar a mano las primeras voces (`voces`).
 - El frontend (Astro + Svelte) es un prototipo con datos de ejemplo cuyo diseño
   no gustó.
 

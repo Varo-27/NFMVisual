@@ -8,16 +8,12 @@ El pipeline funciona de principio a fin en el CESGA: un episodio nuevo
 (`eI2hJ16zOt0`, 86 min) se transcribió, se analizó, se guardó en Supabase y se
 resolvieron sus obras (ver «Prueba en el CESGA»). Lo siguiente:
 
-1. **Probar las huellas por clips en el CESGA** (implementadas, ver «Huellas de
-   voz»). Lote `20261224-190941` en marcha (jobs 12880612 y 12880613) con
-   `eI2hJ16zOt0` (retranscrito para tener clips), `YZ_M_1F78Cg`, `Ef_shXFgbbM` y
-   `lRMXRu3aGlg`, que comparten voces (Lola Ilina, Alba Leiva, Fernando Arancón).
-   Al acabar: `recoger`, medir el parecido de una misma persona entre episodios,
-   asignar a mano los hablantes de un episodio con `voces` y `reanalizar` otro
-   para ver si la voz propone bien.
-2. **Revisar a mano** los hablantes de los primeros episodios con `voces`: sin
-   huellas confirmadas todo sale por contexto y queda `dudosa`. Con 15–20 episodios
-   revisados, calibrar `NFM_UMBRAL_VOZ` (ahora 0,6).
+1. **Recoger el lote `20261224-190941`** (`eI2hJ16zOt0`, `YZ_M_1F78Cg`, `Ef_shXFgbbM`
+   y `lRMXRu3aGlg`). Terminó bien el 2026-12-24 y sigue en `$LUSTRE`: falta `recoger`.
+2. **Revisar a mano** las voces de esos episodios con `voces`: sin huellas confirmadas
+   todo sale por contexto y queda `dudosa`. Los nombres
+   que Qwen puso mal, y otros fallos por arreglar, están en `docs/fallos.md`. Con 15–20 episodios revisados, calibrar
+   `NFM_UMBRAL_VOZ` (ahora 0,7).
 3. **Subir el tamaño del lote** (`NFM_LOTE`, ahora 1 para la prueba). En una T4 un
    episodio de 86 min tarda 7 min en transcribirse y unos 12 en analizarse: en un job
    de 8 h caben unos 40–60 episodios por etapa.
@@ -87,13 +83,11 @@ orquestador (este PC, cron de systemd)        GPU (CESGA por Slurm, o este PC)
   no se cuela como texto inventado.
 - **Alineación activada.** Sin ella, un segmento con tres hablantes se asignaba
   entero a uno.
-- **pyannote community-1**, con una huella de voz de 256 dimensiones por hablante.
-- **Clips de voz:** hasta 5 fragmentos de 3–8 s por hablante, de tramos en que habla
-  solo (sin solaparse con otro y recortando 0,25 s por cada lado), uno por cada
-  quinto del episodio. Cada uno lleva su huella, calculada con el mismo modelo de
-  pyannote (WeSpeaker ResNet34). La **coherencia** de un hablante es el parecido
-  medio entre sus clips: si es baja (< 0,45), pyannote juntó dos voces. Tarda menos
-  de un segundo por episodio.
+- **pyannote community-1** separa las voces.
+- **Huella de voz:** una por hablante y episodio, de 256 dimensiones, sacada de un solo
+  fragmento: la intervención más larga en que habla sola (sin solaparse con nadie),
+  de hasta 30 s. Se guarda dónde empieza y acaba para escucharla. Quien no habla solo
+  al menos 3 s se queda sin huella.
 - Las palabras se agrupan en **turnos** de un solo hablante (como mucho 30 s, cortando
   al final de frase), con los tiempos de cada palabra.
 - Carga los modelos una vez por lote y guarda cada episodio al terminarlo. Después
@@ -108,10 +102,9 @@ caben juntos en la T4 (`NFM_EMBEDDINGS_GPU=1`). En una GPU de 12 GB, los embeddi
 van a la CPU con tantos hilos como núcleos tenga el job.
 
 1. **Nombres.**
-   - Las huellas de voz proponen (ver «Huellas de voz»), comparando la huella media
-     y los clips del hablante con la biblioteca de cada persona confirmada en otros
-     episodios (umbral 0,7, `NFM_UMBRAL_VOZ`). Un hablante con la voz mezclada no se
-     propone, y Qwen recibe el aviso.
+   - Las huellas de voz proponen (ver «Huellas de voz»), comparando la del hablante con
+     la biblioteca de cada persona confirmada en otros episodios (umbral 0,7,
+     `NFM_UMBRAL_VOZ`).
    - **Pistas por código:** en la presentación y la despedida se buscan nombres en
      posición de vocativo («…, Lola, …», «Eduardo Saldaña, ¿qué tal?», «nos
      acompaña…») y quién habla justo después.
@@ -167,12 +160,9 @@ especial de los 200 episodios sin número en el título.
 **Revisión a mano de las voces** (`backend/orquestador/voces.py`):
 
 ```
-python -m backend.orquestador voces ID                     # hablantes y clips, con enlace a YouTube en ese segundo
+python -m backend.orquestador voces ID                     # las voces, con enlace a YouTube en ese segundo
 python -m backend.orquestador voces ID SPEAKER_01 "Alba Leiva"
 python -m backend.orquestador voces ID SPEAKER_02 -        # no es nadie: sintonía, público...
-python -m backend.orquestador clip 123 bien                # el clip es de su hablante
-python -m backend.orquestador clip 123 descartar           # ruido, música, dos voces
-python -m backend.orquestador clip 123 "Fernando Arancón"  # el clip es de otra persona
 ```
 
 Lo asignado así queda con origen `manual`: el análisis no lo toca y entra en la
@@ -190,9 +180,9 @@ biblioteca de voces. El audio no se guarda: se escucha en YouTube.
   - Las referencias `dudosa` de un episodio se rehacen.
   - Las confirmadas o descartadas a mano se respetan, y lo mismo los hablantes con
     origen `manual`.
-  - Si se vuelve a transcribir un episodio, sus hablantes y clips se rehacen (otra
+  - Si se vuelve a transcribir un episodio, sus huellas se rehacen (otra
     diarización puede repartir las etiquetas de otra forma). Los asignados a mano
-    pasan al nuevo hablante cuya huella se parezca (≥ 0,8).
+    pasan a la nueva voz que se parezca (≥ 0,7).
   - Lo que falla vuelve a `pendiente`; a los 3 intentos queda en `error`.
 - **resolver:** busca las obras que no estaban en la descripción: artículos con la
   API de WordPress de El Orden Mundial y libros en Open Library. Solo enlaza si el
@@ -219,19 +209,23 @@ Se lanza cada 30 minutos. Notas:
 Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 
 - **Tablas:**
-  - `episodios`, `transcripciones`, `personas`, `hablantes`, `clips`, `obras`;
+  - `episodios`, `transcripciones`, `personas`, `huellas`, `obras`;
   - `referencias`, de tipo `episodio`, `promesa` u `obra`;
   - `trabajos`.
 - **Transcripciones:** una fila por episodio con la transcripción en una columna
   `json`. Comprimida ocupa unos 356 KB por episodio de 2 h, unos 94 MB para los 263.
   Se pasó de Storage a la base de datos para usar una sola credencial y guardarla en
-  la misma transacción que hablantes y referencias. El bucket `transcripciones` queda
+  la misma transacción que huellas y referencias. El bucket `transcripciones` queda
   vacío y se puede borrar desde el panel.
-- **Hablantes:** guardan `SPEAKER_XX`, y la persona va aparte. Corregir un nombre es
-  cambiar una fila. Llevan la huella media y la coherencia de sus clips.
-- **Clips:** inicio, fin y huella de cada fragmento de voz. `persona_id` solo se pone
-  si al escucharlo es otra persona que la del hablante; `estado` es `dudosa`,
-  `confirmada` o `descartada`.
+- **Voces**, normalizadas en dos tablas desde el 2026-12-28:
+  - `personas`: quién es (`nombre`).
+  - `huellas`: una fila por voz y episodio (`persona_id`, `episodio_id`, `huella`, y
+    `inicio` y `fin` del fragmento). `etiqueta` es el `SPEAKER_XX` de la transcripción.
+    Corregir un nombre es cambiar `persona_id`, que es nulo mientras no se sepa.
+  - Sustituyen a `hablantes` y `clips`.
+- **Nombres:** tablas en plural, clave `id`, claves ajenas `<singular>_id`, fechas
+  `<participio>_en`. Lo que se revisa a mano (`huellas`, `referencias`) lleva `estado`:
+  `dudosa`, `confirmada` o `descartada`.
 - **Promesas:** una promesa cumplida es una promesa con `episodio_citado_id`.
 - **Acceso:**
   - RLS en todas las tablas, y nada para `anon` ni `authenticated`.
@@ -280,19 +274,23 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 
 ## Huellas de voz
 
-- **Quién hace qué:** las huellas (vectores de 256 dimensiones) las saca el modelo de
-  embeddings de pyannote (WeSpeaker ResNet34), tanto la media de cada hablante como
-  la de cada clip. Las compara código (similitud coseno, `similitud.py`); Qwen solo
+- **Quién hace qué:** las huellas las saca el modelo de embeddings de pyannote
+  (WeSpeaker ResNet34). Las compara código (similitud coseno, `similitud.py`); Qwen solo
   recibe la propuesta en texto («por la voz parece X (similitud 0,82)»).
-- **Biblioteca de cada persona** (`pasos._voces`): huellas medias de sus hablantes
-  confirmados, clips confirmados a mano (aunque sean de otro hablante) y clips sin
-  revisar de sus hablantes confirmados con voz coherente. Se quitan las atípicas
-  (mediana de parecido con las demás < 0,35), salvo las revisadas a mano, y se
-  eligen hasta 30 empezando por la más central y añadiendo siempre la más distinta
-  de las ya elegidas: así entran micros, estudios y directos distintos.
-- **Puntuación** de un hablante con una persona: para la huella media y cada clip,
-  el mejor parecido con la biblioteca; la puntuación es la mediana. Una persona solo
-  se asigna a un hablante, por orden, si supera el umbral y saca 0,05 a la segunda.
+- **Biblioteca de cada persona** (`pasos._voces`): sus huellas confirmadas, una por
+  episodio. Se quitan las atípicas (mediana de parecido con las demás < 0,35), salvo
+  las revisadas a mano, y si pasan de 30 se eligen las más variadas.
+- **Puntuación:** el mejor parecido con la biblioteca de la persona. Una persona solo se
+  asigna a un hablante, por orden, si supera el umbral y saca 0,05 a la segunda.
+- **Largo del fragmento** (2026-12-28, 4 episodios, agrupando por voz): con trozos de
+  8 s, la misma persona baja a 0,64 y personas distintas llegan a 0,59; juntando 24 s,
+  0,79 y 0,60. Con un fragmento seguido de 30 s de `CVFH-x7XZoM`, una misma voz da
+  0,86–0,88 con sus otros tres episodios y las demás ≤ 0,51.
+- **Lo que se pierde** frente a los clips: ya no se detecta si pyannote juntó dos voces
+  en una etiqueta. En los episodios medidos no pasó.
+
+Medidas anteriores, con huella media y 5 clips por hablante:
+
 - **Calibración local** (`CVFH-x7XZoM`, 118 min, diarización en la RTX 3060 en
   257 s, clips en 0,3 s):
   - mismo hablante, clip frente a su huella media: 0,88–0,93; clip frente a clip:
@@ -437,8 +435,11 @@ Se construyó leyendo la transcripción.
 
 ## Pendiente
 
-- **Huellas de voz:** probarlas en el CESGA, calibrar el umbral y **revisar a mano**
-  los primeros hablantes (ver «Siguiente paso»).
+- **Huellas de voz:** calibrar el umbral con fragmentos de 30 s y **revisar a mano** las
+  primeras voces (ver «Siguiente paso»).
+- **Panel de administración en la web** (más adelante): escuchar el fragmento y marcar
+  de quién es cada voz dudosa, y confirmar o descartar las referencias dudosas. La base
+  de datos ya lo permite (`estado`, `persona_id`); falta la API y el acceso con cuenta.
 - **Completar los metadatos** de los 263 episodios: 59 con fecha el 2026-12-24.
   El feed RSS (`datos/episodios.json`) tiene fecha y duración de todos, pero los
   títulos no coinciden con los de YouTube («Moscú vs. Constantinopla: la guerra por
