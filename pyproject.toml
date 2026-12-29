@@ -9,3 +9,12 @@ dependencies = [
     "whisperx>=3.8.6",
     "yt-dlp[default]>=2026.10.26",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["."]
