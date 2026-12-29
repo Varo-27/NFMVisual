@@ -21,69 +21,80 @@ from pathlib import Path
 from backend.pipeline.comun import log
 
 from . import config, pasos, podcast, resolver, voces
-from .bd import conexion
+from .bd import connect
 
-CADA_S = 12 * 3600
-
-
-def _sincronizar_si_toca(cfg: config.Config) -> None:
-    marca = cfg.datos / "sincronizado"
-    with conexion(cfg.bd_url) as con:
-        faltan = con.execute("select exists (select 1 from episodios where publicado_en is null) as faltan").fetchone()["faltan"]
-    if faltan or not marca.exists() or time.time() - marca.stat().st_mtime > CADA_S:
-        pasos.sincronizar(cfg)
-        marca.touch()
+SYNC_INTERVAL_SECONDS = 12 * 3600
 
 
-def ciclo(cfg: config.Config) -> None:
-    cfg.datos.mkdir(parents=True, exist_ok=True)
-    with open(cfg.datos / "ciclo.lock", "w") as cerrojo:
+def _sync_if_due(settings: config.Settings) -> None:
+    marker_path = settings.data_dir / "sincronizado"
+    with connect(settings.database_url) as connection:
+        has_missing_metadata = connection.execute(
+            "select exists (select 1 from episodios where publicado_en is null) as faltan"
+        ).fetchone()["faltan"]
+    if (
+        has_missing_metadata
+        or not marker_path.exists()
+        or time.time() - marker_path.stat().st_mtime > SYNC_INTERVAL_SECONDS
+    ):
+        pasos.sync_episodes(settings)
+        marker_path.touch()
+
+
+def run_cycle(settings: config.Settings) -> None:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with open(settings.data_dir / "ciclo.lock", "w") as lock_file:
         try:
-            fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             log("Ya hay un ciclo en marcha")
             return
-        for nombre, paso in {**PASOS, "sincronizar": _sincronizar_si_toca}.items():
+        for step_name, run_step in {**STEPS, "sincronizar": _sync_if_due}.items():
             try:
-                paso(cfg)
-            except Exception as e:  # un paso roto no impide los demás
-                log(f"{nombre} falló: {type(e).__name__}: {e}")
+                run_step(settings)
+            except Exception as error:  # un paso roto no impide los demás
+                log(f"{step_name} falló: {type(error).__name__}: {error}")
 
 
 # En el orden en que los da `ciclo`.
-PASOS = {"recoger": pasos.recoger, "sincronizar": pasos.sincronizar, "enviar": pasos.enviar, "resolver": resolver.resolver}
+STEPS = {
+    "recoger": pasos.collect_finished_batches,
+    "sincronizar": pasos.sync_episodes,
+    "enviar": pasos.submit_batch,
+    "resolver": resolver.resolve_works,
+}
 
 
-def episodios(ruta: Path) -> None:
-    lista = podcast.episodios()
+def save_episode_list(path: Path) -> None:
+    episodes = podcast.fetch_episodes()
     # Un episodio por línea: se lee bien y los cambios salen claros en git.
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    ruta.write_text("[\n" + ",\n".join(json.dumps(e, ensure_ascii=False) for e in lista) + "\n]\n",
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[\n" + ",\n".join(json.dumps(episode, ensure_ascii=False) for episode in episodes) + "\n]\n",
                     encoding="utf-8")
-    resumen = podcast.revisar(lista)
-    log(f"{resumen['total']} episodios en {ruta} ({resumen['por_tipo']}): "
-        f"{resumen['con_fecha']} con fecha, {resumen['con_duracion']} con duración")
-    for clave in ("sin_numero", "numeros_que_faltan", "numeros_repetidos"):
-        if resumen[clave]:
-            log(f"  {clave}: {resumen[clave]}")
+    summary = podcast.summarize_episodes(episodes)
+    log(f"{summary['total']} episodios en {path} ({summary['por_tipo']}): "
+        f"{summary['con_fecha']} con fecha, {summary['con_duracion']} con duración")
+    for key in ("sin_numero", "numeros_que_faltan", "numeros_repetidos"):
+        if summary[key]:
+            log(f"  {key}: {summary[key]}")
 
 
 def main() -> None:
     match sys.argv[1:] or ["ciclo"]:
         case ["episodios"]:
-            episodios(config.RAIZ / "datos" / "episodios.json")
-        case ["episodios", ruta]:
-            episodios(Path(ruta))
+            save_episode_list(config.PROJECT_ROOT / "datos" / "episodios.json")
+        case ["episodios", path]:
+            save_episode_list(Path(path))
         case ["reanalizar", _, *_]:
-            pasos.reanalizar(config.cargar(), sys.argv[2:])
+            pasos.reanalyze_episodes(config.load_settings(), sys.argv[2:])
         case ["voces", youtube_id]:
-            voces.listar(config.cargar(), youtube_id)
-        case ["voces", youtube_id, etiqueta, nombre]:
-            voces.asignar(config.cargar(), youtube_id, etiqueta, nombre)
+            voces.list_voices(config.load_settings(), youtube_id)
+        case ["voces", youtube_id, label, name]:
+            voces.assign_voice(config.load_settings(), youtube_id, label, name)
         case ["ciclo"]:
-            ciclo(config.cargar())
-        case [paso] if paso in PASOS:
-            PASOS[paso](config.cargar())
+            run_cycle(config.load_settings())
+        case [step_name] if step_name in STEPS:
+            STEPS[step_name](config.load_settings())
         case _:
             raise SystemExit(__doc__)
 

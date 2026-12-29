@@ -7,9 +7,9 @@ from collections import Counter
 
 import numpy as np
 
-from .comun import normalizar
+from .comun import normalize_text
 
-PALABRAS_VACIAS = set(
+STOPWORDS = set(
     """a al algo ante con contra cual cuando de del desde donde e el ella ellos en entre era es esa
     ese eso esta este esto fue ha han hasta hay la las le les lo los mas me mi muy nada ni no nos
     o para pero por porque que se sea ser si sin sobre son su sus tambien te tiene un una uno unos
@@ -22,59 +22,63 @@ PALABRAS_VACIAS = set(
 
 # Medido en 5 episodios (estudio y dos directos): una misma persona da 0,82-0,91 y
 # personas distintas como mucho 0,57.
-UMBRAL_VOZ = 0.7
-VENTAJA_VOZ = 0.05  # lo que tiene que sacarle a la segunda persona más parecida
-ATIPICA = 0.35  # una huella que se parece menos que esto (mediana) a las demás de su persona sobra
+VOICE_MATCH_THRESHOLD = 0.7
+VOICE_MATCH_MARGIN = 0.05  # lo que tiene que sacarle a la segunda persona más parecida
+OUTLIER_THRESHOLD = 0.35  # una huella que se parece menos que esto (mediana) a las demás de su persona sobra
 
 
-def _unitario(v) -> np.ndarray:
-    v = np.asarray(v, dtype=np.float32)
-    n = np.linalg.norm(v, axis=-1, keepdims=True)
-    return v / np.where(n == 0, 1, n)
+def _to_unit_vectors(vectors) -> np.ndarray:
+    vectors = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    return vectors / np.where(norms == 0, 1, norms)
 
 
-def mas_parecido(huella: list[float], candidatas: dict[str, list[float]]) -> tuple[str | None, float]:
+def find_closest_voiceprint(voiceprint: list[float], candidates: dict[str, list[float]]) -> tuple[str | None, float]:
     """La etiqueta de la huella más parecida y su similitud coseno."""
-    if not candidatas:
+    if not candidates:
         return None, 0.0
-    etiquetas = list(candidatas)
-    sims = _unitario([candidatas[e] for e in etiquetas]) @ _unitario(huella)
-    i = int(sims.argmax())
-    return etiquetas[i], float(sims[i])
+    labels = list(candidates)
+    similarities = _to_unit_vectors([candidates[label] for label in labels]) @ _to_unit_vectors(voiceprint)
+    best_index = int(similarities.argmax())
+    return labels[best_index], float(similarities[best_index])
 
 
-def biblioteca(huellas: list[list[float]], fijas: list[bool], n: int = 30) -> list[list[float]]:
-    """Elige hasta n huellas de una persona que cubran sus distintas voces.
+def select_representative_voiceprints(
+    voiceprints: list[list[float]], reviewed_flags: list[bool], max_count: int = 30
+) -> list[list[float]]:
+    """Elige hasta max_count huellas de una persona que cubran sus distintas voces.
 
     Quita las atípicas (seguramente de otra persona colada en el hablante), salvo
-    las fijas, que alguien revisó escuchando. Del resto, empieza por la más central
+    las marcadas en reviewed_flags, que alguien revisó escuchando. Del resto, empieza por la más central
     y va añadiendo la más distinta de las ya elegidas: así entran micros, estudios y
     directos en vez de veinte huellas casi iguales del mismo plató.
     """
-    V = _unitario(huellas)
-    validas = list(range(len(V)))
-    if len(V) >= 3:
-        sims = V @ V.T
-        np.fill_diagonal(sims, np.nan)
-        parecido = np.nanmedian(sims, axis=1)  # a las demás huellas, sin contarse a sí misma
-        validas = [i for i in validas if fijas[i] or parecido[i] >= ATIPICA]
-    V = V[validas]
-    if len(V) <= n:
-        return [huellas[i] for i in validas]
-    sims = V @ V.T
-    elegidas = [int(sims.mean(axis=1).argmax())]
-    cercania = sims[elegidas[0]].copy()
-    while len(elegidas) < n:
-        k = int(cercania.argmin())
-        elegidas.append(k)
-        cercania = np.maximum(cercania, sims[k])
-    return [huellas[validas[k]] for k in elegidas]
+    unit_vectors = _to_unit_vectors(voiceprints)
+    valid_indices = list(range(len(unit_vectors)))
+    if len(unit_vectors) >= 3:
+        similarities = unit_vectors @ unit_vectors.T
+        np.fill_diagonal(similarities, np.nan)
+        median_similarities = np.nanmedian(similarities, axis=1)  # a las demás huellas, sin contarse a sí misma
+        valid_indices = [
+            index for index in valid_indices if reviewed_flags[index] or median_similarities[index] >= OUTLIER_THRESHOLD
+        ]
+    unit_vectors = unit_vectors[valid_indices]
+    if len(unit_vectors) <= max_count:
+        return [voiceprints[index] for index in valid_indices]
+    similarities = unit_vectors @ unit_vectors.T
+    selected = [int(similarities.mean(axis=1).argmax())]
+    closest_similarities = similarities[selected[0]].copy()
+    while len(selected) < max_count:
+        next_index = int(closest_similarities.argmin())
+        selected.append(next_index)
+        closest_similarities = np.maximum(closest_similarities, similarities[next_index])
+    return [voiceprints[valid_indices[index]] for index in selected]
 
 
-def proponer_por_voz(hablantes: dict[str, dict], personas: list[dict]) -> dict[str, dict]:
+def propose_names_by_voice(speakers: dict[str, dict], people: list[dict]) -> dict[str, dict]:
     """Empareja cada SPEAKER_XX con la persona de voz más parecida.
 
-    personas: [{"nombre": ..., "huellas": [[...256...], ...]}], una huella por episodio
+    people: [{"nombre": ..., "huellas": [[...256...], ...]}], una huella por episodio
     confirmado. Se toma la más parecida de cada persona, porque la voz cambia con el
     micro y el estudio.
 
@@ -82,39 +86,48 @@ def proponer_por_voz(hablantes: dict[str, dict], personas: list[dict]) -> dict[s
     {etiqueta: {"nombre", "similitud"}} solo para las que superan el umbral y sacan
     ventaja a la segunda opción.
     """
-    etiquetas = [h for h, d in hablantes.items() if d.get("huella")]
-    if not etiquetas or not personas:
+    labels = [label for label, speaker in speakers.items() if speaker.get("huella")]
+    if not labels or not people:
         return {}
-    H = _unitario([hablantes[h]["huella"] for h in etiquetas])
-    puntuaciones = np.column_stack([(H @ _unitario(p["huellas"]).T).max(axis=1) for p in personas])
+    speaker_vectors = _to_unit_vectors([speakers[label]["huella"] for label in labels])
+    scores = np.column_stack(
+        [(speaker_vectors @ _to_unit_vectors(person["huellas"]).T).max(axis=1) for person in people]
+    )
 
-    propuesta: dict[str, dict] = {}
-    usados_h, usados_p = set(), set()
-    pares = ((sim, i, j) for (i, j), sim in np.ndenumerate(puntuaciones) if sim >= UMBRAL_VOZ)
-    for sim, i, j in sorted(pares, reverse=True):
-        if i in usados_h or j in usados_p:
+    proposals: dict[str, dict] = {}
+    assigned_speakers, assigned_people = set(), set()
+    candidate_pairs = (
+        (similarity, speaker_index, person_index)
+        for (speaker_index, person_index), similarity in np.ndenumerate(scores)
+        if similarity >= VOICE_MATCH_THRESHOLD
+    )
+    for similarity, speaker_index, person_index in sorted(candidate_pairs, reverse=True):
+        if speaker_index in assigned_speakers or person_index in assigned_people:
             continue
-        otras = np.delete(puntuaciones[i], j)
-        if otras.size and sim - otras.max() < VENTAJA_VOZ:
+        other_scores = np.delete(scores[speaker_index], person_index)
+        if other_scores.size and similarity - other_scores.max() < VOICE_MATCH_MARGIN:
             continue
-        propuesta[etiquetas[i]] = {"nombre": personas[j]["nombre"], "similitud": round(float(sim), 3)}
-        usados_h.add(i)
-        usados_p.add(j)
-    return propuesta
+        proposals[labels[speaker_index]] = {
+            "nombre": people[person_index]["nombre"],
+            "similitud": round(float(similarity), 3),
+        }
+        assigned_speakers.add(speaker_index)
+        assigned_people.add(person_index)
+    return proposals
 
 
 # ---------------------------------------------------------------- episodios
 
-def solape(a: set, b: set) -> float:
+def jaccard_similarity(first_words: set, second_words: set) -> float:
     """Proporción de palabras que comparten dos textos (índice de Jaccard)."""
-    return len(a & b) / max(len(a | b), 1)
+    return len(first_words & second_words) / max(len(first_words | second_words), 1)
 
 
-def fichas(texto: str) -> list[str]:
-    return [t for t in normalizar(texto).split() if len(t) > 2 and t not in PALABRAS_VACIAS]
+def extract_keywords(text: str) -> list[str]:
+    return [word for word in normalize_text(text).split() if len(word) > 2 and word not in STOPWORDS]
 
 
-class Buscador:
+class EpisodeSearchIndex:
     """Busca episodios del catálogo combinando palabras (BM25) y significado (embeddings).
 
     BM25 acierta con nombres propios ("Marco Rubio"); los embeddings, cuando la
@@ -123,80 +136,96 @@ class Buscador:
     """
 
     K1, B = 1.4, 0.75  # parámetros habituales de BM25
-    RRF = 60  # suaviza la fusión de los rankings
+    RRF_SMOOTHING = 60  # suaviza la fusión de los rankings
 
-    def __init__(self, catalogo: list[dict], vectores: list[list[float]]) -> None:
-        self.catalogo = catalogo
-        self.docs = [fichas(f"{e['titulo']} {e['titulo']} {e['resumen']}") for e in catalogo]
-        self.tf = [Counter(d) for d in self.docs]
-        n = len(self.docs)
-        df = Counter(t for d in self.docs for t in set(d))
-        self.idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
-        self.media = sum(len(d) for d in self.docs) / max(n, 1)
-        self.vectores = _unitario(vectores)
+    def __init__(self, catalog: list[dict], embeddings: list[list[float]]) -> None:
+        self.catalog = catalog
+        self.documents = [
+            extract_keywords(f"{episode['titulo']} {episode['titulo']} {episode['resumen']}") for episode in catalog
+        ]
+        self.term_frequencies = [Counter(document) for document in self.documents]
+        document_count = len(self.documents)
+        document_frequencies = Counter(term for document in self.documents for term in set(document))
+        self.inverse_document_frequencies = {
+            term: math.log(1 + (document_count - count + 0.5) / (count + 0.5))
+            for term, count in document_frequencies.items()
+        }
+        self.average_length = sum(len(document) for document in self.documents) / max(document_count, 1)
+        self.embeddings = _to_unit_vectors(embeddings)
 
     @staticmethod
-    def texto_documento(e: dict) -> str:
-        return f"{e['titulo']}. {e['resumen']}"
+    def build_document_text(episode: dict) -> str:
+        return f"{episode['titulo']}. {episode['resumen']}"
 
-    def _bm25(self, consulta: str) -> np.ndarray:
-        q = set(fichas(consulta))
-        puntos = np.zeros(len(self.catalogo), dtype=np.float32)
-        for i, (tf, doc) in enumerate(zip(self.tf, self.docs)):
-            for t in q & tf.keys():
-                f = tf[t]
-                largo = 1 - self.B + self.B * len(doc) / self.media
-                puntos[i] += self.idf[t] * f * (self.K1 + 1) / (f + self.K1 * largo)
-        return puntos
+    def _score_keywords(self, query: str) -> np.ndarray:
+        query_terms = set(extract_keywords(query))
+        scores = np.zeros(len(self.catalog), dtype=np.float32)
+        for index, (frequencies, document) in enumerate(zip(self.term_frequencies, self.documents)):
+            for term in query_terms & frequencies.keys():
+                frequency = frequencies[term]
+                length_factor = 1 - self.B + self.B * len(document) / self.average_length
+                scores[index] += (
+                    self.inverse_document_frequencies[term]
+                    * frequency
+                    * (self.K1 + 1)
+                    / (frequency + self.K1 * length_factor)
+                )
+        return scores
 
-    def buscar(self, consulta: str, vector: list[float], filtro, n: int = 6) -> list[dict]:
-        validos = [filtro(e) for e in self.catalogo]
-        bm25 = self._bm25(consulta)
-        semantica = self.vectores @ _unitario(vector)
-        rrf = np.zeros(len(self.catalogo), dtype=np.float32)
-        for rango, i in enumerate(i for i in np.argsort(-bm25) if validos[i] and bm25[i] > 0):
-            rrf[i] += 1 / (self.RRF + rango)
-        for rango, i in enumerate(i for i in np.argsort(-semantica) if validos[i]):
-            rrf[i] += 1 / (self.RRF + rango)
-        mejores = [i for i in np.argsort(-rrf) if validos[i]][:n]
+    def search(self, query: str, query_embedding: list[float], is_eligible, max_results: int = 6) -> list[dict]:
+        eligible = [is_eligible(episode) for episode in self.catalog]
+        keyword_scores = self._score_keywords(query)
+        semantic_scores = self.embeddings @ _to_unit_vectors(query_embedding)
+        fused_scores = np.zeros(len(self.catalog), dtype=np.float32)
+        for rank, index in enumerate(
+            index for index in np.argsort(-keyword_scores) if eligible[index] and keyword_scores[index] > 0
+        ):
+            fused_scores[index] += 1 / (self.RRF_SMOOTHING + rank)
+        for rank, index in enumerate(index for index in np.argsort(-semantic_scores) if eligible[index]):
+            fused_scores[index] += 1 / (self.RRF_SMOOTHING + rank)
+        best_indices = [index for index in np.argsort(-fused_scores) if eligible[index]][:max_results]
         return [
-            dict(self.catalogo[i], puntuacion=round(float(rrf[i]) * 1000, 1), bm25=round(float(bm25[i]), 2),
-                 semantica=round(float(semantica[i]), 3))
-            for i in mejores
+            dict(
+                self.catalog[index],
+                puntuacion=round(float(fused_scores[index]) * 1000, 1),
+                bm25=round(float(keyword_scores[index]), 2),
+                semantica=round(float(semantic_scores[index]), 3),
+            )
+            for index in best_indices
         ]
 
 
 # ---------------------------------------------------------------- citas
 
-def localizar_cita(cita: str, palabras: list[list]) -> tuple[float, float]:
+def locate_quote(quote: str, words: list[list]) -> tuple[float, float]:
     """Busca la cita en una lista de palabras [inicio, fin, texto].
 
     Devuelve (proporción de palabras de la cita encontradas en orden en la mejor
     ventana, segundo de inicio). Sirve para descartar citas inventadas y para
     afinar el segundo.
     """
-    c = normalizar(cita).split()
-    if not c or not palabras:
-        return 0.0, palabras[0][0] if palabras else 0.0
-    norm = [normalizar(w[2]) for w in palabras]
-    mejor, inicio = 0.0, palabras[0][0]
-    ancho = len(c) + 4
-    anclas = set(c[:3])
-    for i, w0 in enumerate(norm):
-        if w0 not in anclas:
+    quote_words = normalize_text(quote).split()
+    if not quote_words or not words:
+        return 0.0, words[0][0] if words else 0.0
+    normalized_words = [normalize_text(word[2]) for word in words]
+    best_ratio, best_start = 0.0, words[0][0]
+    window_size = len(quote_words) + 4
+    anchor_words = set(quote_words[:3])
+    for index, first_word in enumerate(normalized_words):
+        if first_word not in anchor_words:
             continue
-        j = c.index(w0)  # la cita puede empezar con una palabra mal copiada
-        aciertos = 0
-        for w in norm[i : i + ancho]:
-            if j < len(c) and w == c[j]:
-                aciertos += 1
-                j += 1
-            elif j + 1 < len(c) and w == c[j + 1]:
-                aciertos += 1
-                j += 2
-        r = aciertos / len(c)
-        if r > mejor:
-            mejor, inicio = r, palabras[i][0]
-            if r == 1.0:
+        quote_index = quote_words.index(first_word)  # la cita puede empezar con una palabra mal copiada
+        match_count = 0
+        for word in normalized_words[index : index + window_size]:
+            if quote_index < len(quote_words) and word == quote_words[quote_index]:
+                match_count += 1
+                quote_index += 1
+            elif quote_index + 1 < len(quote_words) and word == quote_words[quote_index + 1]:
+                match_count += 1
+                quote_index += 2
+        ratio = match_count / len(quote_words)
+        if ratio > best_ratio:
+            best_ratio, best_start = ratio, words[index][0]
+            if ratio == 1.0:
                 break
-    return mejor, inicio
+    return best_ratio, best_start

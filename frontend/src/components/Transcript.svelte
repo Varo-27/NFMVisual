@@ -6,27 +6,27 @@
 		segments: Segment[];
 		time: number;
 		ready: boolean;
-		onSeek: (s: number) => void;
+		onSeek: (seconds: number) => void;
 	}
 	let { segments, time, ready, onSeek }: Props = $props();
 
 	let list: HTMLOListElement;
 	let lastUserScroll: number | null = null;
 
-	const active = $derived(activeSegment(segments, time));
+	const activeIndex = $derived(activeSegment(segments, time));
 
 	// Depende de `time` para volver a seguir al audio pasados los 5 s.
 	$effect(() => {
 		void time;
-		const line = list.children[active] as HTMLElement | undefined;
-		if (!line || !shouldFollow(lastUserScroll, Date.now())) return;
-		const top = line.offsetTop - (list.clientHeight - line.offsetHeight) / 2;
+		const activeLine = list.children[activeIndex] as HTMLElement | undefined;
+		if (!activeLine || !shouldFollow(lastUserScroll, Date.now())) return;
+		const top = activeLine.offsetTop - (list.clientHeight - activeLine.offsetHeight) / 2;
 		list.scrollTo({ top, behavior: 'smooth' });
 	});
 
-	const userScrolled = () => (lastUserScroll = Date.now());
+	const pauseFollowing = () => (lastUserScroll = Date.now());
 
-	function jump(start: number) {
+	function jumpToSegment(start: number) {
 		lastUserScroll = null;
 		onSeek(start);
 	}
@@ -34,10 +34,10 @@
 
 <section>
 	<header><h3>Transcripción</h3><span>datos de ejemplo</span></header>
-	<ol bind:this={list} onwheel={userScrolled} onpointerdown={userScrolled} ontouchmove={userScrolled} onkeydown={userScrolled}>
+	<ol bind:this={list} onwheel={pauseFollowing} onpointerdown={pauseFollowing} ontouchmove={pauseFollowing} onkeydown={pauseFollowing}>
 		{#each segments as segment, i}
 			<li>
-				<button disabled={!ready} class:active={i === active} aria-current={i === active} onclick={() => jump(segment.start)}>
+				<button disabled={!ready} class:active={i === activeIndex} aria-current={i === activeIndex} onclick={() => jumpToSegment(segment.start)}>
 					<span class="meta"><b>{speakerLabel(segment.speaker)}</b> {formatTime(segment.start)}</span>
 					{segment.text}
 				</button>

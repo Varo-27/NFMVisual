@@ -13,7 +13,7 @@ resolvieron sus obras (ver «Prueba en el CESGA»). Lo siguiente:
 2. **Revisar a mano** las voces de esos episodios con `voces`: sin huellas confirmadas
    todo sale por contexto y queda `dudosa`. Los nombres
    que Qwen puso mal, y otros fallos por arreglar, están en `docs/fallos.md`. Con 15–20 episodios revisados, calibrar
-   `UMBRAL_VOZ`, en `similitud.py` (ahora 0,7).
+   `VOICE_MATCH_THRESHOLD`, en `similitud.py` (ahora 0,7).
 3. **Subir el tamaño del lote** (`NFM_LOTE`, ahora 1 para la prueba). En una T4 un
    episodio de 86 min tarda 7 min en transcribirse y unos 12 en analizarse: en un job
    de 8 h caben unos 40–60 episodios por etapa.
@@ -104,7 +104,7 @@ van a la CPU con tantos hilos como núcleos tenga el job.
 1. **Nombres.**
    - Las huellas de voz proponen (ver «Huellas de voz»), comparando la del hablante con
      la biblioteca de cada persona confirmada en otros episodios (umbral 0,7,
-     `UMBRAL_VOZ` en `similitud.py`).
+     `VOICE_MATCH_THRESHOLD` en `similitud.py`).
    - **Pistas por código:** en la presentación y la despedida se buscan nombres en
      posición de vocativo («…, Lola, …», «Eduardo Saldaña, ¿qué tal?», «nos
      acompaña…») y quién habla justo después.
@@ -240,6 +240,21 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 - **La API del reproductor** tendrá que leer con `service_role`, que se salta RLS, y
   filtrar `estado = 'confirmada'`.
 
+## Nombres y tests
+
+- **Código en inglés** desde el 2026-12-29: variables, funciones y clases. Siguen en
+  español, porque son contratos con lo ya guardado o con el modelo:
+  - tablas, columnas y claves de los JSON (`episode["titulo"]`), incluidas las de los
+    lotes sin recoger;
+  - los prompts y los campos que rellena Qwen (`asignar_nombres`, `cita`, `motivo`...),
+    porque cambiarlos puede cambiar sus respuestas;
+  - los comandos, las opciones (`--hasta`, `--salida`), las variables `NFM_*`, los
+    nombres de los módulos, los comentarios y los mensajes.
+- **Tests del backend:** `.venv/bin/python -m pytest`. No usan red, GPU, Slurm ni la base
+  de datos; `backend/tests/fake_ollama.py` hace de Qwen. No cubren Whisper ni pyannote.
+- **Tests del frontend:** `pnpm test` en `frontend/`.
+- **pytest** se instaló con `uv pip install` y no con `uv sync`, por el fallo de más abajo.
+
 ## Lo que se ha aprendido
 
 - **Episodios:** son los vídeos de `@NFMpodcast/videos` de 30 minutos o más: 263 de
@@ -247,14 +262,14 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
   podcast no sirve, porque mezcla Shorts y le faltan episodios recientes.
 - **Doblaje automático:** YouTube tiene doblajes al inglés, portugués y árabe, y a
   veces la pista por defecto es la inglesa. Se descarga la pista original en español
-  (`FORMATO_AUDIO` en `youtube.py`), en opus a unos 50 kbps: unos 45 MB por cada
+  (`AUDIO_FORMAT` en `youtube.py`), en opus a unos 50 kbps: unos 45 MB por cada
   2 h. Si la pista no es española, se rechaza.
 - **Títulos en español:** YouTube traduce los títulos según quién pregunte; se piden
   en español (`lang=es`). Además, los títulos cambian entre consultas, porque hay
   pruebas A/B. `sincronizar` los actualiza.
 - **Bloqueos de YouTube:** "Inicia sesión para confirmar que no eres un bot" aparece
   tras unas decenas de peticiones seguidas. El aviso llega traducido.
-  - **Detección:** `youtube.Bloqueado` reconoce el texto en inglés y en español.
+  - **Detección:** `youtube.YouTubeBlockedError` reconoce el texto en inglés y en español.
   - **Si se repite:** `NFM_YTDLP_COOKIES`.
 - **deno:** yt-dlp lo necesita para resolver el reto de YouTube. El Node 20 de este PC
   no le vale. Está instalado en `~/.local/bin/deno`.
@@ -277,7 +292,7 @@ Esquema rehecho el 2026-12-23. El anterior estaba vacío.
 - **Quién hace qué:** las huellas las saca el modelo de embeddings de pyannote
   (WeSpeaker ResNet34). Las compara código (similitud coseno, `similitud.py`); Qwen solo
   recibe la propuesta en texto («por la voz parece X (similitud 0,82)»).
-- **Biblioteca de cada persona** (`pasos._voces`): sus huellas confirmadas, una por
+- **Biblioteca de cada persona** (`pasos._build_voice_library`): sus huellas confirmadas, una por
   episodio. Se quitan las atípicas (mediana de parecido con las demás < 0,35), salvo
   las revisadas a mano, y si pasan de 30 se eligen las más variadas.
 - **Puntuación:** el mejor parecido con la biblioteca de la persona. Una persona solo se

@@ -6,7 +6,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 
-def conexion(url: str) -> psycopg.Connection:
+def connect(url: str) -> psycopg.Connection:
     """Para usar con `with`: al salir confirma los cambios (o los deshace si hubo error) y cierra."""
     # prepare_threshold=None: el pooler de Supabase en modo transacción no admite
     # sentencias preparadas.

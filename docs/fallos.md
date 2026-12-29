@@ -34,13 +34,13 @@ La confianza de Qwen no sirve de garantía: tres de los cuatro fallos llevaban u
 
 ## Código
 
-- **Si la voz y Qwen no coinciden, gana Qwen** (`nombrar`, en
+- **Si la voz y Qwen no coinciden, gana Qwen** (`identify_speakers`, en
   `backend/pipeline/analizar.py`), aunque la voz sea de alguien ya confirmado. Debería
   ganar la voz y quedar `dudosa`.
-- **Se aceptan descripciones como nombre** (`validar_nombres`, en `analizar.py`, y
-  `guardar_analisis`, en `backend/orquestador/pasos.py`). Al recoger el lote se crearía
+- **Se aceptan descripciones como nombre** (`validate_name_assignments`, en `analizar.py`, y
+  `save_analysis`, en `backend/orquestador/pasos.py`). Al recoger el lote se crearía
   una persona llamada «El presentador del programa». Conviene arreglarlo antes.
-- **Los reintentos se cuentan dos veces** (`enviar` y `_fallo`, en `pasos.py`): uno al
+- **Los reintentos se cuentan dos veces** (`submit_batch` y `_record_job_failure`, en `pasos.py`): uno al
   enviar y otro al fallar, así que un trabajo queda en `error` al segundo envío fallido
-  y no al tercero, como dice `MAX_INTENTOS`. Si falla la descarga del audio solo se
+  y no al tercero, como dice `MAX_ATTEMPTS`. Si falla la descarga del audio solo se
   cuenta una vez, y ahí está bien.

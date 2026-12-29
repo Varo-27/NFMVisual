@@ -3,19 +3,19 @@
 #   backend/pipeline/lote.sh LOTE transcribir analizar
 # Deja el código de salida en LOTE/salida/terminado.
 set -uo pipefail
-LOTE=$(realpath "$1"); shift
+BATCH_DIR=$(realpath "$1"); shift
 cd "$(dirname "$0")/../.."
-mkdir -p "$LOTE/salida"
-rm -f "$LOTE/salida/terminado"
+mkdir -p "$BATCH_DIR/salida"
+rm -f "$BATCH_DIR/salida/terminado"
 
-liberar_gpu() {  # Whisper y Qwen no caben a la vez en 12 GB
+free_gpu() {  # Whisper y Qwen no caben a la vez en 12 GB
     ollama stop "${NFM_LLM:-qwen3:14b}" >/dev/null 2>&1 || true
 }
 
-codigo=0
-liberar_gpu
+exit_code=0
+free_gpu
 for job in "$@"; do
-    .venv/bin/python -m "backend.pipeline.$job" "$LOTE" >> "$LOTE/salida/$job.log" 2>&1 || codigo=$?
+    .venv/bin/python -m "backend.pipeline.$job" "$BATCH_DIR" >> "$BATCH_DIR/salida/$job.log" 2>&1 || exit_code=$?
 done
-liberar_gpu
-echo "$codigo" > "$LOTE/salida/terminado"
+free_gpu
+echo "$exit_code" > "$BATCH_DIR/salida/terminado"

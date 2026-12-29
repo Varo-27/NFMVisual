@@ -13,63 +13,63 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-TIPOS_OBRA = ["libro", "articulo", "podcast", "video", "pelicula", "serie", "informe", "otro"]
-RELLENO = {"", "ninguno", "ninguna", "no aplica", "n/a", "desconocido", "sin título", "sin titulo"}
+WORK_TYPES = ["libro", "articulo", "podcast", "video", "pelicula", "serie", "informe", "otro"]
+PLACEHOLDER_VALUES = {"", "ninguno", "ninguna", "no aplica", "n/a", "desconocido", "sin título", "sin titulo"}
 
 
-def leer_json(ruta: Path) -> Any:
-    with open(ruta, encoding="utf-8") as f:
-        return json.load(f)
+def read_json(path: Path) -> Any:
+    with open(path, encoding="utf-8") as file:
+        return json.load(file)
 
 
-def escribir_json(ruta: Path, datos: Any) -> None:
+def write_json(path: Path, data: Any) -> None:
     """Escribe de forma atómica: nunca queda un JSON a medias si el job muere."""
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ruta.with_suffix(ruta.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(datos, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, ruta)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, separators=(",", ":"))
+    os.replace(temporary_path, path)
 
 
-def mmss(segundos: float) -> str:
-    s = int(segundos)
-    h, resto = divmod(s, 3600)
-    m, s = divmod(resto, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+def format_timestamp(total_seconds: float) -> str:
+    seconds = int(total_seconds)
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
-def normalizar(texto: str) -> str:
+def normalize_text(text: str) -> str:
     """Minúsculas, sin tildes ni signos: para comparar textos escritos de forma distinta."""
-    texto = unicodedata.normalize("NFKD", texto.lower())
-    texto = "".join(c for c in texto if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9ñ ]+", " ", texto).strip()
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9ñ ]+", " ", text).strip()
 
 
-def es_relleno(texto: str | None) -> bool:
+def is_placeholder(text: str | None) -> bool:
     """El modelo escribe «ninguno», «N/A» o «?» en los campos que no sabe."""
-    return (texto or "").strip(string.punctuation + " ¿¡«»").lower() in RELLENO
+    return (text or "").strip(string.punctuation + " ¿¡«»").lower() in PLACEHOLDER_VALUES
 
 
-class Reloj:
+class StepTimer:
     """Mide cuánto tarda cada paso."""
 
     def __init__(self) -> None:
-        self.tiempos: dict[str, float] = {}
+        self.durations: dict[str, float] = {}
 
     @contextmanager
-    def medir(self, nombre: str):
-        t0 = time.perf_counter()
+    def measure(self, step_name: str):
+        started_at = time.perf_counter()
         yield
-        self.tiempos[nombre] = round(time.perf_counter() - t0, 1)
+        self.durations[step_name] = round(time.perf_counter() - started_at, 1)
 
 
-def log(msg: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+def log(message: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
-def guardar_error(lote: Path, youtube_id: str, etapa: str) -> None:
+def save_error_trace(batch_dir: Path, youtube_id: str, stage: str) -> None:
     """Deja la excepción en LOTE/salida/errores, donde la busca el orquestador."""
-    ruta = lote / "salida" / "errores" / f"{youtube_id}-{etapa}.txt"
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    ruta.write_text(traceback.format_exc(), encoding="utf-8")
+    path = batch_dir / "salida" / "errores" / f"{youtube_id}-{stage}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(traceback.format_exc(), encoding="utf-8")
     log(f"Error en {youtube_id}; sigo con el siguiente")

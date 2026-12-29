@@ -10,10 +10,10 @@
 # aceptadas). No se guarda en ningún sitio.
 set -euo pipefail
 NFM_DIR=${NFM_DIR:-$STORE/nfm}
-LLM=${NFM_LLM:-qwen3:14b}
-EMBEDDINGS=${NFM_EMBEDDINGS:-qwen3-embedding:0.6b}
-WHISPER=${NFM_WHISPER:-large-v3-turbo}
-CESGA=$NFM_DIR/codigo/backend/cesga
+LLM_MODEL=${NFM_LLM:-qwen3:14b}
+EMBEDDING_MODEL=${NFM_EMBEDDINGS:-qwen3-embedding:0.6b}
+WHISPER_MODEL=${NFM_WHISPER:-large-v3-turbo}
+CESGA_SCRIPTS_DIR=$NFM_DIR/codigo/backend/cesga
 mkdir -p "$NFM_DIR"/{bin,hf,torch,ollama/modelos,cache}
 cd "$NFM_DIR"
 # Caché de uv en $STORE: no gasta $HOME y, en el mismo disco que el venv, enlaza en vez de copiar.
@@ -25,28 +25,28 @@ if [ ! -x bin/uv ]; then
 fi
 [ -d venv ] || bin/uv venv --python 3.12 venv
 # Mismas versiones que en local (restricciones.txt sale de uv.lock).
-bin/uv pip install --python venv/bin/python -c "$CESGA/restricciones.txt" \
+bin/uv pip install --python venv/bin/python -c "$CESGA_SCRIPTS_DIR/restricciones.txt" \
     "whisperx==3.8.6" requests numpy imageio-ffmpeg
 # ffmpeg estático: no depende de los módulos del cluster.
 ln -sf "$(venv/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" bin/ffmpeg
 
-echo "== Ollama: $LLM y $EMBEDDINGS"
+echo "== Ollama: $LLM_MODEL y $EMBEDDING_MODEL"
 module load cesga/2020 ollama/0.12.9
 command -v ollama >/dev/null || { echo "No encuentro ollama tras cargar su módulo" >&2; exit 1; }
 # Los modelos van a $STORE: en $HOME (20 GB) no caben con holgura.
 export OLLAMA_MODELS=$NFM_DIR/ollama/modelos OLLAMA_HOST=127.0.0.1:$(( 20000 + RANDOM % 20000 ))
 ollama serve >"$NFM_DIR/ollama/serve-preparar.log" 2>&1 &
-pid=$!
+ollama_pid=$!
 # Que no quede un ollama suelto en el nodo de login si algo falla.
-trap 'kill $pid 2>/dev/null || true' EXIT
+trap 'kill $ollama_pid 2>/dev/null || true' EXIT
 for _ in $(seq 60); do ollama list >/dev/null 2>&1 && break; sleep 1; done
-ollama pull "$LLM"
-ollama pull "$EMBEDDINGS"
+ollama pull "$LLM_MODEL"
+ollama pull "$EMBEDDING_MODEL"
 ollama list
-kill $pid; wait $pid 2>/dev/null || true
+kill $ollama_pid; wait $ollama_pid 2>/dev/null || true
 trap - EXIT
 
-echo "== Whisper $WHISPER, alineador y pyannote"
+echo "== Whisper $WHISPER_MODEL, alineador y pyannote"
 if [ -z "${HF_TOKEN:-}" ]; then
     # Sin token: comprobar que los modelos copiados cargan sin conexión, como en los jobs.
     export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
@@ -54,7 +54,7 @@ fi
 PATH=$NFM_DIR/bin:$PATH HF_HOME=$NFM_DIR/hf TORCH_HOME=$NFM_DIR/torch venv/bin/python - <<EOF
 import os, whisperx
 from whisperx.diarize import DiarizationPipeline
-whisperx.load_model("$WHISPER", "cpu", compute_type="int8", language="es")
+whisperx.load_model("$WHISPER_MODEL", "cpu", compute_type="int8", language="es")
 whisperx.load_align_model("es", "cpu")
 DiarizationPipeline(token=os.environ.get("HF_TOKEN"), device="cpu")
 print("modelos listos")

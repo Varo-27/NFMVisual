@@ -27,65 +27,74 @@ import time
 from bisect import bisect_right
 from pathlib import Path
 
-from .comun import (TIPOS_OBRA, Reloj, es_relleno, escribir_json, guardar_error, leer_json, log, mmss,
-                    normalizar)
-from .llm import NUMERO, TEXTO, Ollama, lista, objeto, uno_de
-from .similitud import Buscador, localizar_cita, proponer_por_voz, solape
+from .comun import (
+    WORK_TYPES,
+    StepTimer,
+    is_placeholder,
+    write_json,
+    save_error_trace,
+    read_json,
+    log,
+    format_timestamp,
+    normalize_text,
+)
+from .llm import NUMBER_SCHEMA, STRING_SCHEMA, OllamaClient, array_schema, object_schema, enum_schema
+from .similitud import EpisodeSearchIndex, locate_quote, propose_names_by_voice, jaccard_similarity
 
-VERSION_PROMPT = "2026-12-24.1"
-MINUTOS_PRESENTACION = 5
-MINUTOS_DESPEDIDA = 4
-VENTANA_CARACTERES = 14000
-SOLAPE_CARACTERES = 1500
-MIN_COINCIDENCIA_CITA = 0.6
-MARGEN_S = 900  # no empezar un episodio si queda menos que esto hasta --hasta
-TIPO_OBRA = uno_de([*TIPOS_OBRA, "ninguno"])
+PROMPT_VERSION = "2026-12-24.1"
+INTRO_MINUTES = 5
+OUTRO_MINUTES = 4
+WINDOW_CHARS = 14000
+WINDOW_OVERLAP_CHARS = 1500
+MIN_QUOTE_MATCH = 0.6
+MIN_SECONDS_PER_EPISODE = 900  # no empezar un episodio si queda menos que esto hasta --hasta
+WORK_TYPE_SCHEMA = enum_schema([*WORK_TYPES, "ninguno"])
 
 
-def confianza_01(valor) -> float:
+def normalize_confidence(value) -> float:
     """El modelo a veces da la confianza sobre 10 o sobre 100."""
     try:
-        x = float(valor)
+        confidence = float(value)
     except (TypeError, ValueError):
         return 0.5
-    if x > 1:
-        x = x / 100 if x > 10 else x / 10
-    return round(min(max(x, 0.0), 1.0), 3)
+    if confidence > 1:
+        confidence = confidence / 100 if confidence > 10 else confidence / 10
+    return round(min(max(confidence, 0.0), 1.0), 3)
 
 
 # ------------------------------------------------------------------ texto
 
-def linea(turno: dict, nombres: dict[str, str | None], maximo: int | None = None) -> str:
-    h = turno["hablante"]
-    return f"[{mmss(turno['inicio'])}] {nombres.get(h) or h}: {turno['texto'][:maximo]}"
+def format_turn(turn: dict, speaker_names: dict[str, str | None], max_chars: int | None = None) -> str:
+    label = turn["hablante"]
+    return f"[{format_timestamp(turn['inicio'])}] {speaker_names.get(label) or label}: {turn['texto'][:max_chars]}"
 
 
-def ventanas_de(turnos: list[dict], nombres: dict[str, str | None]) -> list[list[dict]]:
-    """Trocea los turnos en ventanas de ~VENTANA_CARACTERES que se solapan un poco."""
-    largos = [len(linea(t, nombres)) + 1 for t in turnos]
-    ventanas, inicio, tam = [], 0, 0
-    for i, largo in enumerate(largos, 1):
-        tam += largo
-        if tam < VENTANA_CARACTERES and i < len(turnos):
+def split_into_windows(turns: list[dict], speaker_names: dict[str, str | None]) -> list[list[dict]]:
+    """Trocea los turnos en ventanas de ~WINDOW_CHARS que se solapan un poco."""
+    line_lengths = [len(format_turn(turn, speaker_names)) + 1 for turn in turns]
+    windows, start, window_length = [], 0, 0
+    for end, line_length in enumerate(line_lengths, 1):
+        window_length += line_length
+        if window_length < WINDOW_CHARS and end < len(turns):
             continue
-        ventanas.append(turnos[inicio:i])
-        anterior, inicio, tam = inicio, i, 0
-        while tam < SOLAPE_CARACTERES and inicio > anterior:
-            inicio -= 1
-            tam += largos[inicio]
-    return ventanas
+        windows.append(turns[start:end])
+        previous_start, start, window_length = start, end, 0
+        while window_length < WINDOW_OVERLAP_CHARS and start > previous_start:
+            start -= 1
+            window_length += line_lengths[start]
+    return windows
 
 
-def contexto_episodio(ep: dict) -> str:
+def describe_episode(episode: dict) -> str:
     return (
-        f"Episodio: «{ep['titulo']}» (publicado el {ep['publicado_en']})\n"
-        f"Descripción:\n{ep['descripcion'].strip()[:1500]}"
+        f"Episodio: «{episode['titulo']}» (publicado el {episode['publicado_en']})\n"
+        f"Descripción:\n{episode['descripcion'].strip()[:1500]}"
     )
 
 
 # ------------------------------------------------------------------ 1. nombres
 
-SISTEMA_NOMBRES = """Identificas a los hablantes de un episodio del podcast «No es el fin del mundo», de El Orden Mundial.
+SPEAKER_NAMES_PROMPT = """Identificas a los hablantes de un episodio del podcast «No es el fin del mundo», de El Orden Mundial.
 
 La transcripción es automática: separa las voces y las etiqueta como SPEAKER_00, SPEAKER_01..., pero no sabe quién es quién, y a veces escribe mal los nombres propios.
 
@@ -112,60 +121,62 @@ Responde llamando una sola vez a la función asignar_nombres con todas las etiqu
 
 # Nombres en posición de vocativo ("..., Lola, ...", "Eduardo Saldaña, ¿qué tal?"). Las
 # palabras que empiezan frase no cuentan: ahí la mayúscula no dice nada.
-NOMBRE_PROPIO = re.compile(r"[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?")
-NO_NOMBRES = {"No", "El", "La", "Los", "Las", "Un", "Una", "Orden", "Mundial", "Fin", "Mundo", "Pero", "Bueno",
-              "Pues", "Sí", "Vale", "Claro", "Hola", "Gracias", "Spotify", "Youtube", "YouTube"}
-PRESENTA = re.compile(r"(acompañan?|con nosotr[oa]s|bienvenid[oa]s?|gracias|saludamos a|presentamos a|tenemos a)$", re.I)
+PROPER_NAME_PATTERN = re.compile(r"[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?")
+NON_NAME_WORDS = {"No", "El", "La", "Los", "Las", "Un", "Una", "Orden", "Mundial", "Fin", "Mundo", "Pero", "Bueno",
+                  "Pues", "Sí", "Vale", "Claro", "Hola", "Gracias", "Spotify", "Youtube", "YouTube"}
+INTRODUCTION_PATTERN = re.compile(
+    r"(acompañan?|con nosotr[oa]s|bienvenid[oa]s?|gracias|saludamos a|presentamos a|tenemos a)$", re.I
+)
 
 
-def nombres_vocativos(texto: str) -> list[tuple[str, int]]:
+def find_addressed_names(text: str) -> list[tuple[str, int]]:
     """Nombres propios en posición de vocativo, con su posición en el texto:
     ", Lola," / ", Edu." / "Eduardo Saldaña, ¿qué tal?" / "nos acompaña Ana López" /
     "Lola y Lina, ¿qué tal?". Las enumeraciones de lugares se cuelan a veces."""
-    candidatos = []
-    for m in NOMBRE_PROPIO.finditer(texto):
-        antes, despues = texto[: m.start()].rstrip(), texto[m.end():].lstrip()
-        if not antes or antes[-1] in ".?!¿¡" or m.group(0).split()[0] in NO_NOMBRES:
+    candidates = []
+    for match in PROPER_NAME_PATTERN.finditer(text):
+        text_before, text_after = text[: match.start()].rstrip(), text[match.end():].lstrip()
+        if not text_before or text_before[-1] in ".?!¿¡" or match.group(0).split()[0] in NON_NAME_WORDS:
             continue
-        entre_comas = antes.endswith(",") and (not despues or despues[0] in ",.?!")
-        pregunta = despues.startswith("?") or re.match(r",\s*¿", despues) is not None
-        presentado = PRESENTA.search(antes) is not None
-        candidatos.append((m.group(0), m.start(), entre_comas or pregunta or presentado, despues))
-    encontrados = []
-    for k, (nombre, pos, vale, despues) in enumerate(candidatos):
+        is_between_commas = text_before.endswith(",") and (not text_after or text_after[0] in ",.?!")
+        is_asked = text_after.startswith("?") or re.match(r",\s*¿", text_after) is not None
+        is_introduced = INTRODUCTION_PATTERN.search(text_before) is not None
+        candidates.append((match.group(0), match.start(), is_between_commas or is_asked or is_introduced, text_after))
+    addressed_names = []
+    for index, (name, position, is_addressed, text_after) in enumerate(candidates):
         # "Lola y Lina, ¿qué tal?": el primero vale si el segundo vale.
-        if not vale and k + 1 < len(candidatos) and candidatos[k + 1][2] \
-                and re.match(r"y\s+" + re.escape(candidatos[k + 1][0]), despues):
-            vale = True
-        if vale:
-            encontrados.append((nombre, pos))
-    return encontrados
+        if not is_addressed and index + 1 < len(candidates) and candidates[index + 1][2] \
+                and re.match(r"y\s+" + re.escape(candidates[index + 1][0]), text_after):
+            is_addressed = True
+        if is_addressed:
+            addressed_names.append((name, position))
+    return addressed_names
 
 
-def pistas_nombres(turnos: list[dict]) -> list[str]:
+def build_name_hints(turns: list[dict]) -> list[str]:
     """Quién se dirige a quién por su nombre, al principio y al final del episodio
     (presentaciones y despedidas), y quién habla justo después."""
-    pistas = []
-    for i, t in enumerate(turnos):
-        if MINUTOS_PRESENTACION * 60 <= t["inicio"] < turnos[-1]["fin"] - MINUTOS_DESPEDIDA * 60:
+    hints = []
+    for index, turn in enumerate(turns):
+        if INTRO_MINUTES * 60 <= turn["inicio"] < turns[-1]["fin"] - OUTRO_MINUTES * 60:
             continue
-        siguiente = turnos[i + 1] if i + 1 < len(turnos) else None
-        posiciones: dict[str, int] = {}
-        for nombre, pos in nombres_vocativos(t["texto"]):
-            posiciones.setdefault(nombre, pos)
-        for nombre, pos in posiciones.items():
-            pista = f"- [{mmss(t['inicio'])}] {t['hablante']} se dirige a «{nombre}»"
+        next_turn = turns[index + 1] if index + 1 < len(turns) else None
+        first_positions: dict[str, int] = {}
+        for name, position in find_addressed_names(turn["texto"]):
+            first_positions.setdefault(name, position)
+        for name, position in first_positions.items():
+            hint = f"- [{format_timestamp(turn['inicio'])}] {turn['hablante']} se dirige a «{name}»"
             # Solo si el nombre va al final del turno y el otro contesta enseguida.
-            if (siguiente and siguiente["hablante"] != t["hablante"] and len(t["texto"]) - pos <= 150
-                    and siguiente["inicio"] - t["fin"] <= 3):
-                pista += f"; justo después habla {siguiente['hablante']}"
-            pistas.append(pista)
-    return pistas[:30]
+            if (next_turn and next_turn["hablante"] != turn["hablante"] and len(turn["texto"]) - position <= 150
+                    and next_turn["inicio"] - turn["fin"] <= 3):
+                hint += f"; justo después habla {next_turn['hablante']}"
+            hints.append(hint)
+    return hints[:30]
 
 
-def herramienta_nombres(etiquetas: list[str]) -> dict:
-    asignacion = objeto(
-        hablante=uno_de(etiquetas),
+def build_assign_names_tool(labels: list[str]) -> dict:
+    assignment_schema = object_schema(
+        hablante=enum_schema(labels),
         nombre={"type": ["string", "null"]},
         confianza={"type": "number", "description": "de 0 a 1"},
         motivo={"type": "string", "description": "pista en la que te basas"},
@@ -175,122 +186,167 @@ def herramienta_nombres(etiquetas: list[str]) -> dict:
         "function": {
             "name": "asignar_nombres",
             "description": "Asigna un nombre a cada etiqueta de hablante del episodio.",
-            "parameters": objeto(asignaciones=lista(asignacion)),
+            "parameters": object_schema(asignaciones=array_schema(assignment_schema)),
         },
     }
 
 
-def validar_nombres(argumentos: dict, etiquetas: list[str]) -> tuple[dict, list[str]]:
-    errores = []
-    asignaciones = argumentos.get("asignaciones")
-    if isinstance(asignaciones, str):  # algunos modelos devuelven el array como texto
+def validate_name_assignments(arguments: dict, labels: list[str]) -> tuple[dict, list[str]]:
+    errors = []
+    assignments = arguments.get("asignaciones")
+    if isinstance(assignments, str):  # algunos modelos devuelven el array como texto
         try:
-            asignaciones = json.loads(asignaciones)
+            assignments = json.loads(assignments)
         except json.JSONDecodeError:
-            asignaciones = None
-    if not isinstance(asignaciones, list):
+            assignments = None
+    if not isinstance(assignments, list):
         return {}, ["'asignaciones' tiene que ser una lista"]
-    resultado = {}
-    for a in asignaciones:
-        h = a.get("hablante") if isinstance(a, dict) else None
-        if h not in etiquetas:
-            errores.append(f"etiqueta desconocida: {h!r}")
+    valid_assignments = {}
+    for assignment in assignments:
+        label = assignment.get("hablante") if isinstance(assignment, dict) else None
+        if label not in labels:
+            errors.append(f"etiqueta desconocida: {label!r}")
             continue
-        if h in resultado:
-            errores.append(f"{h} aparece dos veces")
+        if label in valid_assignments:
+            errors.append(f"{label} aparece dos veces")
             continue
-        nombre = a.get("nombre")
-        if isinstance(nombre, str):
-            nombre = nombre.strip() or None
-            if nombre and (nombre.upper().startswith("SPEAKER") or nombre.lower() in {"null", "desconocido"}):
-                nombre = None
-        resultado[h] = {"nombre": nombre, "confianza": confianza_01(a.get("confianza")),
-                        "motivo": str(a.get("motivo", ""))[:300]}
-    faltan = [h for h in etiquetas if h not in resultado]
-    if faltan:
-        errores.append(f"faltan etiquetas: {', '.join(faltan)}")
-    return resultado, errores
+        name = assignment.get("nombre")
+        if isinstance(name, str):
+            name = name.strip() or None
+            if name and (name.upper().startswith("SPEAKER") or name.lower() in {"null", "desconocido"}):
+                name = None
+        valid_assignments[label] = {"nombre": name, "confianza": normalize_confidence(assignment.get("confianza")),
+                                    "motivo": str(assignment.get("motivo", ""))[:300]}
+    missing_labels = [label for label in labels if label not in valid_assignments]
+    if missing_labels:
+        errors.append(f"faltan etiquetas: {', '.join(missing_labels)}")
+    return valid_assignments, errors
 
 
-def mismo_nombre(a: str, b: str) -> bool:
+def is_same_person(first_name: str, second_name: str) -> bool:
     """«Lola» y «Lola Ilina» son la misma persona: un nombre contiene al otro."""
-    x, y = set(normalizar(a).split()), set(normalizar(b).split())
-    return bool(x and y) and (x <= y or y <= x)
+    first_words, second_words = set(normalize_text(first_name).split()), set(normalize_text(second_name).split())
+    return bool(first_words and second_words) and (first_words <= second_words or second_words <= first_words)
 
 
-def nombrar(llm: Ollama, ep: dict, trans: dict, personas: list[dict]) -> dict:
-    hablantes = trans["hablantes"]
-    etiquetas = sorted(hablantes)
-    voz = proponer_por_voz(hablantes, personas)
+def identify_speakers(llm: OllamaClient, episode: dict, transcript: dict, people: list[dict]) -> dict:
+    speakers = transcript["hablantes"]
+    labels = sorted(speakers)
+    voice_proposals = propose_names_by_voice(speakers, people)
 
-    inicio = [t for t in trans["turnos"] if t["inicio"] < MINUTOS_PRESENTACION * 60]
-    presentes = {t["hablante"] for t in inicio}
-    partes = [contexto_episodio(ep)]
-    if personas:
-        partes.append("Personas identificadas en otros episodios: " + ", ".join(p["nombre"] for p in personas))
-    partes.append(
+    intro_turns = [turn for turn in transcript["turnos"] if turn["inicio"] < INTRO_MINUTES * 60]
+    intro_speakers = {turn["hablante"] for turn in intro_turns}
+    prompt_sections = [describe_episode(episode)]
+    if people:
+        prompt_sections.append(
+            "Personas identificadas en otros episodios: " + ", ".join(person["nombre"] for person in people)
+        )
+    prompt_sections.append(
         "Etiquetas y cuánto habla cada una:\n"
         + "\n".join(
-            f"- {h}: {hablantes[h]['segundos'] / 60:.1f} min"
-            + (f"; por la voz parece {voz[h]['nombre']} (similitud {voz[h]['similitud']})" if h in voz else "")
-            for h in etiquetas
+            f"- {label}: {speakers[label]['segundos'] / 60:.1f} min"
+            + (
+                f"; por la voz parece {voice_proposals[label]['nombre']} (similitud {voice_proposals[label]['similitud']})"
+                if label in voice_proposals
+                else ""
+            )
+            for label in labels
         )
     )
-    partes.append(f"Primeros {MINUTOS_PRESENTACION} minutos:\n" + "\n".join(linea(t, {}) for t in inicio))
-    pistas = pistas_nombres(trans["turnos"])
-    if pistas:
-        partes.append("Pistas automáticas (presentación y despedida):\n" + "\n".join(pistas))
+    prompt_sections.append(
+        f"Primeros {INTRO_MINUTES} minutos:\n" + "\n".join(format_turn(turn, {}) for turn in intro_turns)
+    )
+    hints = build_name_hints(transcript["turnos"])
+    if hints:
+        prompt_sections.append("Pistas automáticas (presentación y despedida):\n" + "\n".join(hints))
     # Quien no habla al principio ni tiene huella: unas frases suyas de cualquier parte.
-    for h in etiquetas:
-        if h in voz or (h in presentes and hablantes[h]["segundos"] > 30):
+    for label in labels:
+        if label in voice_proposals or (label in intro_speakers and speakers[label]["segundos"] > 30):
             continue
-        suyos = sorted((t for t in trans["turnos"] if t["hablante"] == h), key=lambda t: -len(t["texto"]))[:3]
-        if suyos:
-            suyos.sort(key=lambda t: t["inicio"])
-            partes.append(f"Algunas frases de {h}:\n" + "\n".join(linea(t, {}, 400) for t in suyos))
+        own_turns = sorted(
+            (turn for turn in transcript["turnos"] if turn["hablante"] == label), key=lambda turn: -len(turn["texto"])
+        )[:3]
+        if own_turns:
+            own_turns.sort(key=lambda turn: turn["inicio"])
+            prompt_sections.append(
+                f"Algunas frases de {label}:\n" + "\n".join(format_turn(turn, {}, 400) for turn in own_turns)
+            )
 
-    mensajes = [{"role": "system", "content": SISTEMA_NOMBRES}, {"role": "user", "content": "\n\n".join(partes)}]
-    contexto, errores = {}, ["no se llamó a la función"]
+    messages = [
+        {"role": "system", "content": SPEAKER_NAMES_PROMPT},
+        {"role": "user", "content": "\n\n".join(prompt_sections)},
+    ]
+    context_proposals, errors = {}, ["no se llamó a la función"]
     for _ in range(3):
-        resp = llm.chat(mensajes, herramientas=[herramienta_nombres(etiquetas)])
-        llamadas = [c for c in resp.get("tool_calls") or [] if c["function"]["name"] == "asignar_nombres"]
-        if llamadas:
-            contexto, errores = validar_nombres(llamadas[0]["function"]["arguments"], etiquetas)
-            if not errores:
+        response = llm.chat(messages, tools=[build_assign_names_tool(labels)])
+        tool_calls = [
+            tool_call
+            for tool_call in response.get("tool_calls") or []
+            if tool_call["function"]["name"] == "asignar_nombres"
+        ]
+        if tool_calls:
+            context_proposals, errors = validate_name_assignments(tool_calls[0]["function"]["arguments"], labels)
+            if not errors:
                 break
-        mensajes.append({"role": "assistant", "content": resp.get("content", ""), "tool_calls": resp.get("tool_calls") or []})
-        mensajes.append({
+        messages.append(
+            {
+                "role": "assistant",
+                "content": response.get("content", ""),
+                "tool_calls": response.get("tool_calls") or [],
+            }
+        )
+        messages.append({
             "role": "user",
-            "content": "La respuesta no es válida: " + "; ".join(errores)
+            "content": "La respuesta no es válida: " + "; ".join(errors)
             + ". Llama otra vez a asignar_nombres con todas las etiquetas.",
         })
 
-    resultado = {}
-    for h in etiquetas:
-        v, c = voz.get(h), contexto.get(h)
-        if v and c and c["nombre"] and mismo_nombre(c["nombre"], v["nombre"]):
-            nombre, origen, confianza, acuerdo = v["nombre"], "voz", max(v["similitud"], c["confianza"]), True
-        elif c and c["nombre"]:
-            nombre, origen, confianza, acuerdo = c["nombre"], "contexto", c["confianza"], v is None
-        elif v:
-            nombre, origen, confianza, acuerdo = v["nombre"], "voz", v["similitud"], False
+    identified_speakers = {}
+    for label in labels:
+        voice_proposal, context_proposal = voice_proposals.get(label), context_proposals.get(label)
+        if (
+            voice_proposal
+            and context_proposal
+            and context_proposal["nombre"]
+            and is_same_person(context_proposal["nombre"], voice_proposal["nombre"])
+        ):
+            name, source, confidence, sources_agree = (
+                voice_proposal["nombre"],
+                "voz",
+                max(voice_proposal["similitud"], context_proposal["confianza"]),
+                True,
+            )
+        elif context_proposal and context_proposal["nombre"]:
+            name, source, confidence, sources_agree = (
+                context_proposal["nombre"],
+                "contexto",
+                context_proposal["confianza"],
+                voice_proposal is None,
+            )
+        elif voice_proposal:
+            name, source, confidence, sources_agree = (
+                voice_proposal["nombre"],
+                "voz",
+                voice_proposal["similitud"],
+                False,
+            )
         else:
-            nombre, origen, confianza, acuerdo = None, None, 0.0, True
-        resultado[h] = {
-            "nombre": nombre,
-            "origen": origen,
-            "confianza": round(confianza, 3),
-            "acuerdo": acuerdo,
-            "voz": v,
-            "contexto": c,
-            "segundos": hablantes[h]["segundos"],
+            name, source, confidence, sources_agree = None, None, 0.0, True
+        identified_speakers[label] = {
+            "nombre": name,
+            "origen": source,
+            "confianza": round(confidence, 3),
+            "acuerdo": sources_agree,
+            "voz": voice_proposal,
+            "contexto": context_proposal,
+            "segundos": speakers[label]["segundos"],
         }
-    return {"hablantes": resultado, "errores_validacion": errores}
+    return {"hablantes": identified_speakers, "errores_validacion": errors}
 
 
 # ------------------------------------------------------------------ 2. referencias
 
-SISTEMA_REFERENCIAS = """Lees un fragmento de la transcripción automática de un episodio del podcast «No es el fin del mundo», de El Orden Mundial, y anotas las referencias a otros contenidos. Hay tres tipos:
+REFERENCES_PROMPT = """Lees un fragmento de la transcripción automática de un episodio del podcast «No es el fin del mundo», de El Orden Mundial, y anotas las referencias a otros contenidos. Hay tres tipos:
 
 En este podcast «capítulo» y «programa» también significan episodio.
 
@@ -316,57 +372,69 @@ Para cada referencia:
 
 Si no hay ninguna, devuelve la lista vacía. Es mejor no anotar nada que inventar."""
 
-ESQUEMA_REFERENCIAS = objeto(referencias=lista(objeto(
-    minuto=TEXTO,
-    tipo=uno_de(["episodio", "promesa", "obra"]),
-    cita=TEXTO,
-    descripcion=TEXTO,
-    obra_tipo=TIPO_OBRA,
-    titulo=TEXTO,
-    autor=TEXTO,
-    confianza=NUMERO,
+REFERENCES_SCHEMA = object_schema(referencias=array_schema(object_schema(
+    minuto=STRING_SCHEMA,
+    tipo=enum_schema(["episodio", "promesa", "obra"]),
+    cita=STRING_SCHEMA,
+    descripcion=STRING_SCHEMA,
+    obra_tipo=WORK_TYPE_SCHEMA,
+    titulo=STRING_SCHEMA,
+    autor=STRING_SCHEMA,
+    confianza=NUMBER_SCHEMA,
 )))
 
 
-def a_segundos(marca: str) -> float | None:
-    partes = re.findall(r"\d+", marca)
-    if not 2 <= len(partes) <= 3:
+def parse_timestamp(timestamp: str) -> float | None:
+    parts = re.findall(r"\d+", timestamp)
+    if not 2 <= len(parts) <= 3:
         return None
-    s = 0
-    for p in partes:
-        s = s * 60 + int(p)
-    return float(s)
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return float(seconds)
 
 
-def extraer(llm: Ollama, ep: dict, trans: dict, nombres: dict[str, str | None]) -> tuple[list[dict], list[dict]]:
-    aceptadas, descartadas = [], []
-    participantes = ", ".join(sorted({n for n in nombres.values() if n})) or "desconocidos"
-    for n, ventana in enumerate(ventanas_de(trans["turnos"], nombres), 1):
-        usuario = (
-            f"{contexto_episodio(ep)}\nParticipantes: {participantes}\n\n"
-            f"Fragmento {n} ({mmss(ventana[0]['inicio'])} a {mmss(ventana[-1]['inicio'])}):\n"
-            + "\n".join(linea(t, nombres) for t in ventana)
+def extract_references(
+    llm: OllamaClient, episode: dict, transcript: dict, speaker_names: dict[str, str | None]
+) -> tuple[list[dict], list[dict]]:
+    accepted, discarded = [], []
+    participants = ", ".join(sorted({name for name in speaker_names.values() if name})) or "desconocidos"
+    for window_number, window in enumerate(split_into_windows(transcript["turnos"], speaker_names), 1):
+        user_prompt = (
+            f"{describe_episode(episode)}\nParticipantes: {participants}\n\n"
+            f"Fragmento {window_number} ({format_timestamp(window[0]['inicio'])} a {format_timestamp(window[-1]['inicio'])}):\n"
+            + "\n".join(format_turn(turn, speaker_names) for turn in window)
         )
-        datos = llm.chat_json(SISTEMA_REFERENCIAS, usuario, ESQUEMA_REFERENCIAS)
-        if datos is None:
-            descartadas.append({"motivo_descarte": "JSON inválido", "ventana": n})
+        response = llm.chat_json(REFERENCES_PROMPT, user_prompt, REFERENCES_SCHEMA)
+        if response is None:
+            discarded.append({"motivo_descarte": "JSON inválido", "ventana": window_number})
             continue
-        palabras = [w for t in ventana for w in t["palabras"]]
-        for r in datos["referencias"]:
-            coincidencia, segundo = localizar_cita(r["cita"], palabras)
-            r.update(ventana=n, coincidencia_cita=round(coincidencia, 2), confianza=confianza_01(r["confianza"]))
-            if coincidencia < MIN_COINCIDENCIA_CITA:
-                descartadas.append({**r, "motivo_descarte": "la cita no aparece en la transcripción"})
-            elif r["tipo"] == "obra" and r["obra_tipo"] == "ninguno" and es_relleno(r["titulo"]):
-                descartadas.append({**r, "motivo_descarte": "obra sin tipo ni título"})
+        words = [word for turn in window for word in turn["palabras"]]
+        for reference in response["referencias"]:
+            match_ratio, quote_second = locate_quote(reference["cita"], words)
+            reference.update(
+                ventana=window_number,
+                coincidencia_cita=round(match_ratio, 2),
+                confianza=normalize_confidence(reference["confianza"]),
+            )
+            if match_ratio < MIN_QUOTE_MATCH:
+                discarded.append({**reference, "motivo_descarte": "la cita no aparece en la transcripción"})
+            elif (
+                reference["tipo"] == "obra"
+                and reference["obra_tipo"] == "ninguno"
+                and is_placeholder(reference["titulo"])
+            ):
+                discarded.append({**reference, "motivo_descarte": "obra sin tipo ni título"})
             else:
-                marca = a_segundos(r["minuto"])
-                r["segundo"] = int(segundo if coincidencia >= 0.8 or marca is None else marca)
-                aceptadas.append(r)
-    return deduplicar(aceptadas), descartadas
+                marked_second = parse_timestamp(reference["minuto"])
+                reference["segundo"] = int(
+                    quote_second if match_ratio >= 0.8 or marked_second is None else marked_second
+                )
+                accepted.append(reference)
+    return deduplicate_references(accepted), discarded
 
 
-SISTEMA_VERIFICAR = """Revisas una referencia que otro paso ha detectado automáticamente en la transcripción de un episodio de «No es el fin del mundo», el podcast de El Orden Mundial. No te fíes de esa detección: compruébala con el contexto.
+VERIFICATION_PROMPT = """Revisas una referencia que otro paso ha detectado automáticamente en la transcripción de un episodio de «No es el fin del mundo», el podcast de El Orden Mundial. No te fíes de esa detección: compruébala con el contexto.
 
 En este podcast «capítulo» y «programa» significan episodio: "ese capítulo del Imperio Otomano", "el capítulo de Rusia que hicimos" o "como contamos en el episodio de..." son episodios ANTERIORES, no este. Solo se refieren a este mismo episodio si dicen "este capítulo", "hoy", "más adelante" o hablan de lo dicho antes en la conversación.
 
@@ -385,13 +453,13 @@ Si la descripción del episodio cita la obra, usa el título y el autor tal como
 
 Explica primero tu razonamiento en "motivo", en dos o tres frases, y después decide."""
 
-ESQUEMA_VERIFICAR = objeto(
-    motivo=TEXTO,
+VERIFICATION_SCHEMA = object_schema(
+    motivo=STRING_SCHEMA,
     valida={"type": "boolean"},
-    tipo=uno_de(["episodio", "promesa", "obra"]),
-    obra_tipo=TIPO_OBRA,
-    titulo=TEXTO,
-    autor=TEXTO,
+    tipo=enum_schema(["episodio", "promesa", "obra"]),
+    obra_tipo=WORK_TYPE_SCHEMA,
+    titulo=STRING_SCHEMA,
+    autor=STRING_SCHEMA,
 )
 
 
@@ -400,31 +468,34 @@ ESQUEMA_VERIFICAR = objeto(
 # de la Iglesia católica", "el capítulo mítico de Rusia"). Una búsqueda por patrones
 # no se las salta; el modelo solo tiene que clasificar cada frase, que es más fácil.
 
-AUTORREFERENCIA = re.compile(r"\b(episodios?|cap[ií]tulos?|programas?)\b", re.I)
-ACTUAL = re.compile(r"\b(este|esta|estos)\s+(episodio|cap[ií]tulo|programa)\b"
-                    r"|\b(episodio|cap[ií]tulo|programa)\s+de\s+hoy\b", re.I)
-VERBO_REFERENCIA = re.compile(
+EPISODE_MENTION_PATTERN = re.compile(r"\b(episodios?|cap[ií]tulos?|programas?)\b", re.I)
+CURRENT_EPISODE_PATTERN = re.compile(r"\b(este|esta|estos)\s+(episodio|cap[ií]tulo|programa)\b"
+                                     r"|\b(episodio|cap[ií]tulo|programa)\s+de\s+hoy\b", re.I)
+REFERENCE_VERB_PATTERN = re.compile(
     r"\b(hicimos|hemos hecho|grabamos|hemos grabado|dedicamos|hemos dedicado|contamos|contábamos|"
     r"hablamos|hablábamos|hemos hablado|explicamos|vimos|tenemos|tuvimos|comentamos|esbozado|tocado|"
     r"recomendamos|escuchad|escuchar|haremos|vamos a hacer|próxim[oa]s?|venimos|traeremos|dedicaremos|"
     r"tendremos|prometimos|se vienen?|que viene)\b", re.I)
-OTRAS_PISTAS = re.compile(r"\b(hicimos|hemos hecho|grabamos|tenemos)\s+uno\b"
-                          r"|\blo hemos (hablado|tocado|contado|esbozado)\b", re.I)
+IMPLICIT_MENTION_PATTERN = re.compile(r"\b(hicimos|hemos hecho|grabamos|tenemos)\s+uno\b"
+                                      r"|\blo hemos (hablado|tocado|contado|esbozado)\b", re.I)
 
 
-def frases_candidatas(turnos: list[dict]) -> list[dict]:
-    candidatas = []
-    for t in turnos:
-        frases = re.split(r"(?<=[.?!])\s+", t["texto"])
-        for k, frase in enumerate(frases):
-            sin_actual = ACTUAL.sub(" ", frase)
-            if (AUTORREFERENCIA.search(sin_actual) and VERBO_REFERENCIA.search(sin_actual)) or OTRAS_PISTAS.search(frase):
-                contexto = " ".join(frases[max(0, k - 1): k + 2])
-                candidatas.append({"turno": t, "frase": frase, "contexto": contexto[-700:]})
-    return candidatas
+def find_candidate_sentences(turns: list[dict]) -> list[dict]:
+    candidates = []
+    for turn in turns:
+        sentences = re.split(r"(?<=[.?!])\s+", turn["texto"])
+        for index, sentence in enumerate(sentences):
+            sentence_without_current = CURRENT_EPISODE_PATTERN.sub(" ", sentence)
+            if (
+                EPISODE_MENTION_PATTERN.search(sentence_without_current)
+                and REFERENCE_VERB_PATTERN.search(sentence_without_current)
+            ) or IMPLICIT_MENTION_PATTERN.search(sentence):
+                context = " ".join(sentences[max(0, index - 1): index + 2])
+                candidates.append({"turno": turn, "frase": sentence, "contexto": context[-700:]})
+    return candidates
 
 
-SISTEMA_FRASES = """Clasificas frases de la transcripción automática de un episodio de «No es el fin del mundo», el podcast de El Orden Mundial. En este podcast «capítulo» y «programa» significan episodio.
+SENTENCES_PROMPT = """Clasificas frases de la transcripción automática de un episodio de «No es el fin del mundo», el podcast de El Orden Mundial. En este podcast «capítulo» y «programa» significan episodio.
 
 Para cada frase, di si es:
 - episodio: mencionan un episodio ANTERIOR concreto de este podcast ("cuando hicimos el episodio de Siria", "como contamos en ese capítulo del Imperio Otomano", "hicimos uno de la Iglesia católica", "en el capítulo de Serbia con Marc Casals").
@@ -434,291 +505,361 @@ Para cada frase, di si es:
 En "tema" escribe de qué trata el episodio mencionado, con las palabras clave (por ejemplo "Siria, caída de Asad"). Si es ninguna, cadena vacía."""
 
 
-def cita_centrada(frase: str, antes: int = 8, total: int = 30) -> str:
-    """Hasta `total` palabras de la frase alrededor de la mención al episodio."""
-    palabras = frase.split()
-    if len(palabras) <= total:
-        return frase
-    sin_actual = ACTUAL.sub(lambda m: "x" * len(m.group(0)), frase)
-    verbos = [v.start() for v in VERBO_REFERENCIA.finditer(sin_actual)]
-    menciones = [m.start() for m in AUTORREFERENCIA.finditer(sin_actual)] or \
-                [m.start() for m in OTRAS_PISTAS.finditer(frase)]
+def center_quote_on_mention(sentence: str, words_before: int = 8, max_words: int = 30) -> str:
+    """Hasta `max_words` palabras de la frase alrededor de la mención al episodio."""
+    words = sentence.split()
+    if len(words) <= max_words:
+        return sentence
+    masked_sentence = CURRENT_EPISODE_PATTERN.sub(lambda match: "x" * len(match.group(0)), sentence)
+    verb_positions = [match.start() for match in REFERENCE_VERB_PATTERN.finditer(masked_sentence)]
+    mention_positions = [match.start() for match in EPISODE_MENTION_PATTERN.finditer(masked_sentence)] or \
+                [match.start() for match in IMPLICIT_MENTION_PATTERN.finditer(sentence)]
     # La mención que va con un verbo ("el episodio que hicimos"), no un "algún episodio" suelto.
-    pos = min(menciones, key=lambda x: min((abs(x - v) for v in verbos), default=0)) if menciones else 0
-    k = len(frase[:pos].split())
-    desde = max(0, min(k - antes, len(palabras) - total))
-    return " ".join(palabras[desde: desde + total])
-
-
-def clasificar_frases(llm: Ollama, ep: dict, trans: dict, nombres: dict[str, str | None]) -> list[dict]:
-    candidatas = frases_candidatas(trans["turnos"])
-    refs = []
-    for inicio in range(0, len(candidatas), 12):
-        grupo = candidatas[inicio: inicio + 12]
-        frases = "\n".join(
-            f"{n}. {linea({**c['turno'], 'texto': '«' + c['frase'] + '»'}, nombres)} (contexto: {c['contexto']})"
-            for n, c in enumerate(grupo, 1))
-        esquema = objeto(frases=lista(objeto(
-            n={"type": "integer", "enum": list(range(1, len(grupo) + 1))},
-            tipo=uno_de(["episodio", "promesa", "ninguna"]),
-            tema=TEXTO,
-            confianza=NUMERO,
-        )))
-        datos = llm.chat_json(SISTEMA_FRASES, f"{contexto_episodio(ep)}\n\nFrases:\n{frases}", esquema, max_tokens=2000)
-        for f in datos["frases"] if datos else []:
-            if f["tipo"] == "ninguna":
-                continue
-            c = grupo[f["n"] - 1]
-            turno, cita = c["turno"], cita_centrada(c["frase"])
-            coincidencia, segundo = localizar_cita(cita, turno["palabras"])
-            refs.append({
-                "minuto": mmss(turno["inicio"]), "tipo": f["tipo"], "cita": cita,
-                "descripcion": f["tema"] or c["frase"], "obra_tipo": "ninguno", "titulo": "", "autor": "",
-                "confianza": confianza_01(f["confianza"] or 0.7), "origen": "frases",
-                "coincidencia_cita": round(coincidencia, 2),
-                "segundo": int(segundo if coincidencia >= 0.8 else turno["inicio"]),
-            })
-    return refs
-
-
-def verificar(llm: Ollama, ep: dict, trans: dict, refs: list[dict],
-              nombres: dict[str, str | None]) -> tuple[list[dict], list[dict]]:
-    """Segunda pasada: cada referencia se revisa sola, con su contexto alrededor."""
-    turnos = trans["turnos"]
-    inicios = [t["inicio"] for t in turnos]
-    validas, rechazadas = [], []
-    for r in refs:
-        i = max(0, bisect_right(inicios, r["segundo"]) - 1)
-        contexto = "\n".join(linea(t, nombres) for t in turnos[max(0, i - 2): i + 3])[-3500:]
-        usuario = (
-            f"{contexto_episodio(ep)}\n\nContexto de la transcripción:\n{contexto}\n\n"
-            f"Referencia detectada:\n- tipo: {r['tipo']}\n- cita: \"{r['cita']}\"\n- descripción: {r['descripcion']}\n"
-            f"- obra_tipo: {r['obra_tipo']}; título: {r['titulo'] or '?'}; autor: {r['autor'] or '?'}"
+    mention_position = (
+        min(
+            mention_positions,
+            key=lambda candidate_position: min(
+                (abs(candidate_position - verb_position) for verb_position in verb_positions), default=0
+            ),
         )
-        v = llm.chat_json(SISTEMA_VERIFICAR, usuario, ESQUEMA_VERIFICAR, max_tokens=1000) \
+        if mention_positions
+        else 0
+    )
+    mention_word_index = len(sentence[:mention_position].split())
+    first_word_index = max(0, min(mention_word_index - words_before, len(words) - max_words))
+    return " ".join(words[first_word_index: first_word_index + max_words])
+
+
+def classify_candidate_sentences(
+    llm: OllamaClient, episode: dict, transcript: dict, speaker_names: dict[str, str | None]
+) -> list[dict]:
+    candidates = find_candidate_sentences(transcript["turnos"])
+    references = []
+    for start in range(0, len(candidates), 12):
+        chunk = candidates[start: start + 12]
+        numbered_sentences = "\n".join(
+            f"{number}. {format_turn({**candidate['turno'], 'texto': '«' + candidate['frase'] + '»'}, speaker_names)}"
+            f" (contexto: {candidate['contexto']})"
+            for number, candidate in enumerate(chunk, 1)
+        )
+        response_schema = object_schema(frases=array_schema(object_schema(
+            n={"type": "integer", "enum": list(range(1, len(chunk) + 1))},
+            tipo=enum_schema(["episodio", "promesa", "ninguna"]),
+            tema=STRING_SCHEMA,
+            confianza=NUMBER_SCHEMA,
+        )))
+        response = llm.chat_json(
+            SENTENCES_PROMPT,
+            f"{describe_episode(episode)}\n\nFrases:\n{numbered_sentences}",
+            response_schema,
+            max_tokens=2000,
+        )
+        for classification in response["frases"] if response else []:
+            if classification["tipo"] == "ninguna":
+                continue
+            candidate = chunk[classification["n"] - 1]
+            turn, quote = candidate["turno"], center_quote_on_mention(candidate["frase"])
+            match_ratio, quote_second = locate_quote(quote, turn["palabras"])
+            references.append(
+                {
+                    "minuto": format_timestamp(turn["inicio"]),
+                    "tipo": classification["tipo"],
+                    "cita": quote,
+                    "descripcion": classification["tema"] or candidate["frase"],
+                    "obra_tipo": "ninguno",
+                    "titulo": "",
+                    "autor": "",
+                    "confianza": normalize_confidence(classification["confianza"] or 0.7),
+                    "origen": "frases",
+                    "coincidencia_cita": round(match_ratio, 2),
+                    "segundo": int(quote_second if match_ratio >= 0.8 else turn["inicio"]),
+                }
+            )
+    return references
+
+
+def verify_references(llm: OllamaClient, episode: dict, transcript: dict, references: list[dict],
+                      speaker_names: dict[str, str | None]) -> tuple[list[dict], list[dict]]:
+    """Segunda pasada: cada referencia se revisa sola, con su contexto alrededor."""
+    turns = transcript["turnos"]
+    turn_starts = [turn["inicio"] for turn in turns]
+    valid, rejected = [], []
+    for reference in references:
+        turn_index = max(0, bisect_right(turn_starts, reference["segundo"]) - 1)
+        context = "\n".join(
+            format_turn(turn, speaker_names) for turn in turns[max(0, turn_index - 2) : turn_index + 3]
+        )[-3500:]
+        user_prompt = (
+            f"{describe_episode(episode)}\n\nContexto de la transcripción:\n{context}\n\n"
+            f'Referencia detectada:\n- tipo: {reference["tipo"]}\n- cita: "{reference["cita"]}"\n'
+            f'- descripción: {reference["descripcion"]}\n'
+            f"- obra_tipo: {reference['obra_tipo']}; título: {reference['titulo'] or '?'}; autor: {reference['autor'] or '?'}"
+        )
+        verdict = llm.chat_json(VERIFICATION_PROMPT, user_prompt, VERIFICATION_SCHEMA, max_tokens=1000) \
             or {"valida": True, "motivo": "verificación ilegible: se conserva"}
-        r["verificacion"] = v["motivo"][:400]
-        if not v["valida"]:
-            r["motivo_descarte"] = "no pasa la verificación"
-            rechazadas.append(r)
+        reference["verificacion"] = verdict["motivo"][:400]
+        if not verdict["valida"]:
+            reference["motivo_descarte"] = "no pasa la verificación"
+            rejected.append(reference)
             continue
-        for campo in ("tipo", "obra_tipo", "titulo", "autor"):
-            r[campo] = v.get(campo) or r[campo]
-        for campo in ("titulo", "autor"):
-            if es_relleno(r[campo]):
-                r[campo] = ""
-        if r["tipo"] != "obra":
-            r["obra_tipo"] = "ninguno"
-        validas.append(r)
-    return validas, rechazadas
+        for field in ("tipo", "obra_tipo", "titulo", "autor"):
+            reference[field] = verdict.get(field) or reference[field]
+        for field in ("titulo", "autor"):
+            if is_placeholder(reference[field]):
+                reference[field] = ""
+        if reference["tipo"] != "obra":
+            reference["obra_tipo"] = "ninguno"
+        valid.append(reference)
+    return valid, rejected
 
 
-def misma_mencion(a: dict, b: dict) -> bool:
-    distancia = abs(a["segundo"] - b["segundo"])
-    if a["tipo"] == b["tipo"] != "obra" and distancia <= 45:
+def is_same_mention(first: dict, second: dict) -> bool:
+    distance = abs(first["segundo"] - second["segundo"])
+    if first["tipo"] == second["tipo"] != "obra" and distance <= 45:
         return True
-    return distancia <= 90 and solape(set(normalizar(a["cita"]).split()), set(normalizar(b["cita"]).split())) >= 0.5
+    return (
+        distance <= 90
+        and jaccard_similarity(set(normalize_text(first["cita"]).split()), set(normalize_text(second["cita"]).split()))
+        >= 0.5
+    )
 
 
-def deduplicar(refs: list[dict]) -> list[dict]:
+def deduplicate_references(references: list[dict]) -> list[dict]:
     """Las ventanas se solapan: la misma cita puede salir dos veces. Queda la más segura."""
-    unicas: list[dict] = []
-    for r in sorted(refs, key=lambda r: r["segundo"]):
-        ultimas = range(max(0, len(unicas) - 5), len(unicas))
-        repetida = next((k for k in ultimas if misma_mencion(unicas[k], r)), None)
-        if repetida is None:
-            unicas.append(r)
-        elif r["confianza"] > unicas[repetida]["confianza"]:
-            unicas[repetida] = r
-    return unicas
+    unique: list[dict] = []
+    for reference in sorted(references, key=lambda reference: reference["segundo"]):
+        recent_indices = range(max(0, len(unique) - 5), len(unique))
+        repeated_index = next((index for index in recent_indices if is_same_mention(unique[index], reference)), None)
+        if repeated_index is None:
+            unique.append(reference)
+        elif reference["confianza"] > unique[repeated_index]["confianza"]:
+            unique[repeated_index] = reference
+    return unique
 
 
-def corregir_con_descripcion(refs: list[dict], descripcion: str) -> None:
+def correct_works_from_description(references: list[dict], description: str) -> None:
     """Si la descripción lista la obra ("La Iglesia ortodoxa - Kallistos Ware"), usa su
     título y autor: la transcripción escribe mal los nombres propios."""
-    def claves(titulo: str) -> set[str]:
-        return set(normalizar(titulo).split()) - {"la", "el", "los", "las", "de", "del", "y"}
+    def extract_title_words(title: str) -> set[str]:
+        return set(normalize_text(title).split()) - {"la", "el", "los", "las", "de", "del", "y"}
 
-    obras = []
-    for renglon in descripcion.splitlines():
-        partes = re.split(r"\s+[-–—]\s+", renglon.strip(), maxsplit=1)
-        if len(partes) == 2 and 2 <= len(partes[0]) <= 150 and len(partes[1]) <= 100 and "http" not in renglon:
-            obras.append(partes)
-    for r in refs:
-        if r["tipo"] != "obra":
+    listed_works = []
+    for line in description.splitlines():
+        parts = re.split(r"\s+[-–—]\s+", line.strip(), maxsplit=1)
+        if len(parts) == 2 and 2 <= len(parts[0]) <= 150 and len(parts[1]) <= 100 and "http" not in line:
+            listed_works.append(parts)
+    for reference in references:
+        if reference["tipo"] != "obra":
             continue
-        for titulo, autor in obras:
-            if solape(claves(r["titulo"]), claves(titulo)) >= 0.6:
-                r["titulo_transcripcion"], r["autor_transcripcion"] = r["titulo"], r["autor"]
-                r["titulo"], r["autor"] = titulo, autor
+        for title, author in listed_works:
+            if jaccard_similarity(extract_title_words(reference["titulo"]), extract_title_words(title)) >= 0.6:
+                reference["titulo_transcripcion"], reference["autor_transcripcion"] = (
+                    reference["titulo"],
+                    reference["autor"],
+                )
+                reference["titulo"], reference["autor"] = title, author
                 break
 
 
-def quitar_repetidas(refs: list[dict]) -> tuple[list[dict], list[dict]]:
+def remove_repeated_references(references: list[dict]) -> tuple[list[dict], list[dict]]:
     """Tras verificar (que puede cambiar el tipo): repetidas, y «obras podcast» que en
     realidad son la misma mención que un episodio propio a menos de un minuto."""
-    unicas = deduplicar(refs)
-    quitadas = [r for r in refs if not any(r is u for u in unicas)]
-    episodios = [r["segundo"] for r in unicas if r["tipo"] != "obra"]
-    finales = []
-    for r in unicas:
-        if r["obra_tipo"] == "podcast" and any(abs(r["segundo"] - s) <= 60 for s in episodios):
-            quitadas.append(r)
+    unique = deduplicate_references(references)
+    removed = [
+        reference for reference in references if not any(reference is unique_reference for unique_reference in unique)
+    ]
+    episode_seconds = [reference["segundo"] for reference in unique if reference["tipo"] != "obra"]
+    kept = []
+    for reference in unique:
+        if reference["obra_tipo"] == "podcast" and any(
+            abs(reference["segundo"] - second) <= 60 for second in episode_seconds
+        ):
+            removed.append(reference)
         else:
-            finales.append(r)
-    for r in quitadas:
-        r.setdefault("motivo_descarte", "repetida")
-    return finales, quitadas
+            kept.append(reference)
+    for reference in removed:
+        reference.setdefault("motivo_descarte", "repetida")
+    return kept, removed
 
 
 # ------------------------------------------------------------------ 3. emparejado
 
-def consulta_de(ref: dict) -> str:
-    return f"{ref['descripcion']} {ref['titulo']} {ref['cita']}"
+def build_search_query(reference: dict) -> str:
+    return f"{reference['descripcion']} {reference['titulo']} {reference['cita']}"
 
 
-INSTRUCCION_CONSULTA = ("Instruct: Dada la mención de un episodio de un podcast de actualidad internacional, "
-                        "encuentra la ficha de ese episodio\nQuery: ")
+QUERY_INSTRUCTION = ("Instruct: Dada la mención de un episodio de un podcast de actualidad internacional, "
+                     "encuentra la ficha de ese episodio\nQuery: ")
 
 
-def elegir_episodio(llm: Ollama, ep: dict, ref: dict, buscador: Buscador, vector: list[float]) -> dict:
-    fecha = ep["publicado_en"]
-    anterior = ref["tipo"] == "episodio"  # una referencia apunta atrás; una promesa, adelante
+def match_episode(
+    llm: OllamaClient, episode: dict, reference: dict, search_index: EpisodeSearchIndex, query_embedding: list[float]
+) -> dict:
+    episode_date = episode["publicado_en"]
+    is_past_episode = reference["tipo"] == "episodio"  # una referencia apunta atrás; una promesa, adelante
 
-    def filtro(e: dict) -> bool:
-        f = e["publicado_en"] or ""
-        return e["youtube_id"] != ep["youtube_id"] and (f < fecha if anterior else f > fecha)
-    candidatos = buscador.buscar(consulta_de(ref), vector, filtro)
-    if not candidatos:
+    def is_eligible(candidate: dict) -> bool:
+        candidate_date = candidate["publicado_en"] or ""
+        return candidate["youtube_id"] != episode["youtube_id"] and (
+            candidate_date < episode_date if is_past_episode else candidate_date > episode_date
+        )
+    candidates = search_index.search(build_search_query(reference), query_embedding, is_eligible)
+    if not candidates:
         return {"youtube_id": None, "confianza": 0.0, "motivo": "sin candidatos", "candidatos": []}
-    fichas = "\n".join(
-        f"- {c['youtube_id']} ({c['publicado_en'] or 'antiguo, sin fecha'}): «{c['titulo']}». {c['resumen'][:300]}"
-        for c in candidatos
+    candidate_list = "\n".join(
+        f"- {candidate['youtube_id']} ({candidate['publicado_en'] or 'antiguo, sin fecha'}): "
+        f"«{candidate['titulo']}». {candidate['resumen'][:300]}"
+        for candidate in candidates
     )
-    cuando = "anterior" if anterior else "futuro, que se anuncia"
-    usuario = (
-        f"En el episodio «{ep['titulo']}» ({fecha}) se menciona un episodio {cuando} del mismo podcast.\n"
-        f"Lo que dicen: \"{ref['cita']}\"\nDe qué trata: {ref['descripcion']}\n\n"
-        f"Candidatos:\n{fichas}\n\nExplica primero en \"motivo\", en dos o tres frases, qué candidato encaja y por qué. "
+    when = "anterior" if is_past_episode else "futuro, que se anuncia"
+    user_prompt = (
+        f"En el episodio «{episode['titulo']}» ({episode_date}) se menciona un episodio {when} del mismo podcast.\n"
+        f'Lo que dicen: "{reference["cita"]}"\nDe qué trata: {reference["descripcion"]}\n\n'
+        f'Candidatos:\n{candidate_list}\n\nExplica primero en "motivo", en dos o tres frases, qué candidato encaja y por qué. '
         "Elige un candidato solo si su tema coincide claramente con lo que dicen; si ninguno coincide, o dudas, "
-        "responde \"ninguno\". Es mejor no emparejar que emparejar mal."
+        'responde "ninguno". Es mejor no emparejar que emparejar mal.'
     )
-    esquema = objeto(
-        motivo=TEXTO,
-        youtube_id=uno_de([*(c["youtube_id"] for c in candidatos), "ninguno"]),
-        confianza=NUMERO,
+    response_schema = object_schema(
+        motivo=STRING_SCHEMA,
+        youtube_id=enum_schema([*(candidate["youtube_id"] for candidate in candidates), "ninguno"]),
+        confianza=NUMBER_SCHEMA,
     )
     # Si se corta por largo, otra vez pidiendo brevedad.
-    d = (llm.chat_json(None, usuario, esquema, max_tokens=1500)
-         or llm.chat_json(None, usuario + "\n\nSé muy breve en \"motivo\": una frase.", esquema, max_tokens=1500)
-         or {"youtube_id": "ninguno", "confianza": 0.0, "motivo": "JSON inválido"})
-    elegido = d["youtube_id"] if d["youtube_id"] != "ninguno" else None
+    decision = (
+        llm.chat_json(None, user_prompt, response_schema, max_tokens=1500)
+        or llm.chat_json(
+            None, user_prompt + '\n\nSé muy breve en "motivo": una frase.', response_schema, max_tokens=1500
+        )
+        or {"youtube_id": "ninguno", "confianza": 0.0, "motivo": "JSON inválido"}
+    )
+    chosen_id = decision["youtube_id"] if decision["youtube_id"] != "ninguno" else None
     return {
-        "youtube_id": elegido,
-        "confianza": confianza_01(d["confianza"]) if elegido else 0.0,
-        "motivo": d["motivo"][:600],
-        "candidatos": [{k: c[k] for k in ("youtube_id", "titulo", "puntuacion", "bm25", "semantica")} for c in candidatos],
+        "youtube_id": chosen_id,
+        "confianza": normalize_confidence(decision["confianza"]) if chosen_id else 0.0,
+        "motivo": decision["motivo"][:600],
+        "candidatos": [
+            {key: candidate[key] for key in ("youtube_id", "titulo", "puntuacion", "bm25", "semantica")}
+            for candidate in candidates
+        ],
     }
 
 
-def elegir_enlace(llm: Ollama, ref: dict, enlaces: list[dict]) -> str | None:
-    if not enlaces:
+def match_link(llm: OllamaClient, reference: dict, links: list[dict]) -> str | None:
+    if not links:
         return None
-    opciones = "\n".join(f"- {e['url']} — {e['titulo'] or 'sin título'}" for e in enlaces)
-    usuario = (
-        f"En un episodio citan esta obra:\nLo que dicen: \"{ref['cita']}\"\nTipo: {ref['obra_tipo']}; "
-        f"título: {ref['titulo'] or '?'}; autor: {ref['autor'] or '?'}; de qué trata: {ref['descripcion']}\n\n"
-        f"Enlaces de la descripción del episodio:\n{opciones}\n\n"
-        "¿Cuál de los enlaces es esa obra? Responde \"ninguno\" si no está."
+    options = "\n".join(f"- {link['url']} — {link['titulo'] or 'sin título'}" for link in links)
+    user_prompt = (
+        f'En un episodio citan esta obra:\nLo que dicen: "{reference["cita"]}"\nTipo: {reference["obra_tipo"]}; '
+        f"título: {reference['titulo'] or '?'}; autor: {reference['autor'] or '?'}; de qué trata: {reference['descripcion']}\n\n"
+        f"Enlaces de la descripción del episodio:\n{options}\n\n"
+        '¿Cuál de los enlaces es esa obra? Responde "ninguno" si no está.'
     )
-    esquema = objeto(url=uno_de([*(e["url"] for e in enlaces), "ninguno"]))
-    d = llm.chat_json(None, usuario, esquema, max_tokens=200)
-    return d["url"] if d and d["url"] != "ninguno" else None
+    response_schema = object_schema(url=enum_schema([*(link["url"] for link in links), "ninguno"]))
+    decision = llm.chat_json(None, user_prompt, response_schema, max_tokens=200)
+    return decision["url"] if decision and decision["url"] != "ninguno" else None
 
 
 # ------------------------------------------------------------------ episodio y lote
 
-def analizar_episodio(llm: Ollama, ep: dict, trans: dict, personas: list[dict], buscador: Buscador) -> dict:
-    reloj = Reloj()
-    tokens0 = dict(llm.tokens)
-    with reloj.medir("nombres"):
-        n = nombrar(llm, ep, trans, personas)
-    nombres = {h: d["nombre"] for h, d in n["hablantes"].items()}
-    log(f"  nombres: {nombres}")
-    with reloj.medir("referencias"):
-        refs, descartadas = extraer(llm, ep, trans, nombres)
-        de_frases = clasificar_frases(llm, ep, trans, nombres)
-        refs = deduplicar(refs + de_frases)
-    log(f"  {len(refs)} referencias por verificar ({len(de_frases)} de frases candidatas)")
-    with reloj.medir("verificacion"):
-        refs, rechazadas = verificar(llm, ep, trans, refs, nombres)
-        refs, repetidas = quitar_repetidas(refs)
-        descartadas += rechazadas + repetidas
-        corregir_con_descripcion(refs, ep["descripcion"])
-    log(f"  {len(refs)} referencias tras verificar")
-    with reloj.medir("emparejado"):
-        a_episodios = [r for r in refs if r["tipo"] != "obra"]
-        vectores = llm.embeber([INSTRUCCION_CONSULTA + consulta_de(r) for r in a_episodios])
-        for r, vector in zip(a_episodios, vectores, strict=True):
-            r["episodio"] = elegir_episodio(llm, ep, r, buscador, vector)
-        for r in refs:
-            if r["tipo"] == "obra":
-                r["enlace"] = elegir_enlace(llm, r, ep["enlaces"])
+def analyze_episode(
+    llm: OllamaClient, episode: dict, transcript: dict, people: list[dict], search_index: EpisodeSearchIndex
+) -> dict:
+    timer = StepTimer()
+    initial_tokens = dict(llm.tokens)
+    with timer.measure("nombres"):
+        identification = identify_speakers(llm, episode, transcript, people)
+    speaker_names = {label: speaker["nombre"] for label, speaker in identification["hablantes"].items()}
+    log(f"  nombres: {speaker_names}")
+    with timer.measure("referencias"):
+        references, discarded = extract_references(llm, episode, transcript, speaker_names)
+        sentence_references = classify_candidate_sentences(llm, episode, transcript, speaker_names)
+        references = deduplicate_references(references + sentence_references)
+    log(f"  {len(references)} referencias por verificar ({len(sentence_references)} de frases candidatas)")
+    with timer.measure("verificacion"):
+        references, rejected = verify_references(llm, episode, transcript, references, speaker_names)
+        references, repeated = remove_repeated_references(references)
+        discarded += rejected + repeated
+        correct_works_from_description(references, episode["descripcion"])
+    log(f"  {len(references)} referencias tras verificar")
+    with timer.measure("emparejado"):
+        episode_references = [reference for reference in references if reference["tipo"] != "obra"]
+        query_embeddings = llm.embed(
+            [QUERY_INSTRUCTION + build_search_query(reference) for reference in episode_references]
+        )
+        for reference, query_embedding in zip(episode_references, query_embeddings, strict=True):
+            reference["episodio"] = match_episode(llm, episode, reference, search_index, query_embedding)
+        for reference in references:
+            if reference["tipo"] == "obra":
+                reference["enlace"] = match_link(llm, reference, episode["enlaces"])
     return {
-        "tokens": {k: llm.tokens[k] - tokens0[k] for k in tokens0},
-        "modelo_embeddings": llm.modelo_embeddings,
-        "youtube_id": ep["youtube_id"],
-        "modelo": llm.modelo,
-        "version_prompt": VERSION_PROMPT,
-        "tiempos": reloj.tiempos,
-        "hablantes": n["hablantes"],
-        "errores_validacion_nombres": n["errores_validacion"],
-        "referencias": refs,
-        "descartadas": descartadas,
+        "tokens": {key: llm.tokens[key] - initial_tokens[key] for key in initial_tokens},
+        "modelo_embeddings": llm.embedding_model_name,
+        "youtube_id": episode["youtube_id"],
+        "modelo": llm.model_name,
+        "version_prompt": PROMPT_VERSION,
+        "tiempos": timer.durations,
+        "hablantes": identification["hablantes"],
+        "errores_validacion_nombres": identification["errores_validacion"],
+        "referencias": references,
+        "descartadas": discarded,
     }
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("lote", type=Path)
-    ap.add_argument("--salida", default="analisis", help="subcarpeta de salida (para comparar modelos)")
-    ap.add_argument("--hasta", type=float, default=float("inf"), help="epoch: no empezar episodios que no acaben antes")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("batch_dir", metavar="lote", type=Path)
+    parser.add_argument(
+        "--salida", dest="output_name", metavar="CARPETA", default="analisis",
+        help="subcarpeta de salida (para comparar modelos)",
+    )
+    parser.add_argument(
+        "--hasta", dest="deadline", metavar="EPOCH", type=float, default=float("inf"),
+        help="no empezar episodios que no acaben antes",
+    )
+    args = parser.parse_args()
 
-    lote = leer_json(args.lote / "lote.json")
-    entrada = args.lote / "salida" / "transcripciones"
-    salida = args.lote / "salida" / args.salida
-    pendientes = [
-        e for e in lote["episodios"]
-        if (entrada / f"{e['youtube_id']}.json").exists() and not (salida / f"{e['youtube_id']}.json").exists()
+    batch = read_json(args.batch_dir / "lote.json")
+    transcripts_dir = args.batch_dir / "salida" / "transcripciones"
+    output_dir = args.batch_dir / "salida" / args.output_name
+    pending = [
+        episode
+        for episode in batch["episodios"]
+        if (transcripts_dir / f"{episode['youtube_id']}.json").exists()
+        and not (output_dir / f"{episode['youtube_id']}.json").exists()
     ]
-    log(f"Lote {lote['nombre']}: {len(pendientes)} episodios por analizar")
-    if not pendientes:
+    log(f"Lote {batch['nombre']}: {len(pending)} episodios por analizar")
+    if not pending:
         return
 
-    personas = leer_json(args.lote / "voces.json")["personas"]
-    catalogo = leer_json(args.lote / "catalogo.json")
-    llm = Ollama()
+    people = read_json(args.batch_dir / "voces.json")["personas"]
+    catalog = read_json(args.batch_dir / "catalogo.json")
+    llm = OllamaClient()
     try:
-        log(f"Modelo {llm.modelo}. Embeddings del catálogo ({len(catalogo)} episodios) con {llm.modelo_embeddings}")
-        buscador = Buscador(catalogo, llm.embeber([Buscador.texto_documento(e) for e in catalogo]))
-        for ep in pendientes:
-            yid = ep["youtube_id"]
-            if time.time() + MARGEN_S > args.hasta:
+        log(
+            f"Modelo {llm.model_name}. Embeddings del catálogo ({len(catalog)} episodios) con {llm.embedding_model_name}"
+        )
+        search_index = EpisodeSearchIndex(
+            catalog, llm.embed([EpisodeSearchIndex.build_document_text(episode) for episode in catalog])
+        )
+        for episode in pending:
+            youtube_id = episode["youtube_id"]
+            if time.time() + MIN_SECONDS_PER_EPISODE > args.deadline:
                 log("Sin tiempo para más episodios")
                 break
-            log(f"Analizando {yid}: {ep['titulo']}")
-            t0 = time.time()
+            log(f"Analizando {youtube_id}: {episode['titulo']}")
+            started_at = time.time()
             try:
-                datos = analizar_episodio(llm, ep, leer_json(entrada / f"{yid}.json"), personas, buscador)
+                analysis = analyze_episode(
+                    llm, episode, read_json(transcripts_dir / f"{youtube_id}.json"), people, search_index
+                )
             except Exception:
-                guardar_error(args.lote, yid, "analisis")
+                save_error_trace(args.batch_dir, youtube_id, "analisis")
                 continue
-            escribir_json(salida / f"{yid}.json", datos)
-            log(f"Hecho {yid} en {time.time() - t0:.0f} s: {len(datos['referencias'])} referencias, "
-                f"{len(datos['descartadas'])} descartadas, tiempos {datos['tiempos']}")
+            write_json(output_dir / f"{youtube_id}.json", analysis)
+            log(f"Hecho {youtube_id} en {time.time() - started_at:.0f} s: {len(analysis['referencias'])} referencias, "
+                f"{len(analysis['descartadas'])} descartadas, tiempos {analysis['tiempos']}")
     finally:
-        llm.cerrar()
+        llm.close()
 
 
 if __name__ == "__main__":

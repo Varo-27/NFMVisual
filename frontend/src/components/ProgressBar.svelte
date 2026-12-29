@@ -13,7 +13,7 @@
 		duration: number;
 		ready: boolean;
 		references: Reference[];
-		onSeek: (s: number) => void;
+		onSeek: (seconds: number) => void;
 		children?: Snippet;
 	}
 	let { time, duration, ready, references, onSeek, children }: Props = $props();
@@ -27,21 +27,21 @@
 	let barWidth = $state(0);
 	let selected = $state<number | null>(null);
 
-	const rows = $derived(pinRows(references, duration, barWidth));
-	const rowCount = $derived(Math.max(0, ...rows) + 1);
-	const open = $derived(selected === null ? undefined : references[selected]);
-	const width = $derived(Math.min(BUBBLE_WIDTH, barWidth));
+	const pinRowIndexes = $derived(pinRows(references, duration, barWidth));
+	const rowCount = $derived(Math.max(0, ...pinRowIndexes) + 1);
+	const selectedReference = $derived(selected === null ? undefined : references[selected]);
+	const bubbleWidth = $derived(Math.min(BUBBLE_WIDTH, barWidth));
 	// El globo va fuera del panel de controles: su ancho incluye el margen interior de este.
 	const outerWidth = $derived(barWidth + 2 * DECK_PADDING);
-	const pinPct = $derived(((DECK_PADDING + (percent(open?.t ?? 0, duration) / 100) * barWidth) / outerWidth) * 100);
-	const layout = $derived(bubbleLayout(pinPct || 0, outerWidth, width));
+	const pinPercent = $derived(((DECK_PADDING + (percent(selectedReference?.t ?? 0, duration) / 100) * barWidth) / outerWidth) * 100);
+	const layout = $derived(bubbleLayout(pinPercent || 0, outerWidth, bubbleWidth));
 
-	function clickBar(event: MouseEvent & { currentTarget: HTMLElement }) {
-		const box = event.currentTarget.getBoundingClientRect();
-		onSeek(((event.clientX - box.left) / box.width) * duration);
+	function seekFromClick(event: MouseEvent & { currentTarget: HTMLElement }) {
+		const barBounds = event.currentTarget.getBoundingClientRect();
+		onSeek(((event.clientX - barBounds.left) / barBounds.width) * duration);
 	}
 
-	function keyBar(event: KeyboardEvent) {
+	function seekFromKeyboard(event: KeyboardEvent) {
 		const delta = { ArrowLeft: -10, ArrowRight: 10 }[event.key];
 		if (delta === undefined) return;
 		event.preventDefault();
@@ -63,8 +63,8 @@
 			aria-valuemax={Math.floor(duration)}
 			aria-valuenow={Math.floor(time)}
 			aria-valuetext={formatTime(time)}
-			onclick={clickBar}
-			onkeydown={keyBar}
+			onclick={seekFromClick}
+			onkeydown={seekFromKeyboard}
 		>
 			<div class="played" style:width="{percent(time, duration)}%"></div>
 			<div class="thumb" style:left="{percent(time, duration)}%"></div>
@@ -78,8 +78,8 @@
 					class:lit={isLit(reference.t, time)}
 					class:selected={selected === i}
 					style:left="{percent(reference.t, duration)}%"
-					style:top="{rows[i] * ROW_HEIGHT + 14}px"
-					style:--stem="{rows[i] * ROW_HEIGHT + 12}px"
+					style:top="{pinRowIndexes[i] * ROW_HEIGHT + 14}px"
+					style:--stem="{pinRowIndexes[i] * ROW_HEIGHT + 12}px"
 					aria-label="{LABELS[reference.type]}: {reference.title}"
 					aria-expanded={selected === i}
 					onclick={() => (selected = selected === i ? null : i)}
@@ -90,19 +90,19 @@
 		</div>
 	</div>
 
-	{#if open}
-		{@const Icon = ICONS[open.type]}
-		<article class="bubble {open.type}" style:width="{width}px" style:margin-left="{layout.left}px">
+	{#if selectedReference}
+		{@const Icon = ICONS[selectedReference.type]}
+		<article class="bubble {selectedReference.type}" style:width="{bubbleWidth}px" style:margin-left="{layout.left}px">
 			<div class="tail" style:left="{layout.tail}px"></div>
-			<p class="kind"><Icon size={18} />{LABELS[open.type]}</p>
-			<h2>{open.title}</h2>
+			<p class="kind"><Icon size={18} />{LABELS[selectedReference.type]}</p>
+			<h2>{selectedReference.title}</h2>
 			<div class="actions">
-				<button class="jump" disabled={!ready} onclick={() => onSeek(open.t)}>
-					<Play size={16} />Escuchar desde {formatTime(open.t)}
+				<button class="jump" disabled={!ready} onclick={() => onSeek(selectedReference.t)}>
+					<Play size={16} />Escuchar desde {formatTime(selectedReference.t)}
 				</button>
-				{#if open.url}
-					<a href={open.url} target="_blank" rel="noreferrer">
-						<ExternalLink size={16} />{open.type === 'episodio' ? 'Abrir episodio' : 'Abrir enlace'}
+				{#if selectedReference.url}
+					<a href={selectedReference.url} target="_blank" rel="noreferrer">
+						<ExternalLink size={16} />{selectedReference.type === 'episodio' ? 'Abrir episodio' : 'Abrir enlace'}
 					</a>
 				{/if}
 			</div>

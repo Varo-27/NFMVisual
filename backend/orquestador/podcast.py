@@ -15,70 +15,72 @@ from email.utils import parsedate_to_datetime
 
 import requests
 
-from .config import UA
+from .config import USER_AGENT
 
-FEED = "https://feeds.megaphone.fm/EOM2256929256"
-ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+FEED_URL = "https://feeds.megaphone.fm/EOM2256929256"
+ITUNES_NAMESPACE = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 
-NUMERO = re.compile(r"^\s*(\d+)\s*[.:-]\s*")
-SUFIJO = re.compile(r",?\s*por El Orden Mundial\s*$", re.IGNORECASE)
+EPISODE_NUMBER_PATTERN = re.compile(r"^\s*(\d+)\s*[.:-]\s*")
+PUBLISHER_SUFFIX_PATTERN = re.compile(r",?\s*por El Orden Mundial\s*$", re.IGNORECASE)
 
 
-def segundos(duracion: str | None) -> int | None:
+def parse_duration(duration: str | None) -> int | None:
     """itunes:duration viene en segundos ("6539") o como [HH:]MM:SS."""
-    total = 0.0
+    total_seconds = 0.0
     try:
-        for parte in (duracion or "").split(":"):
-            total = total * 60 + float(parte)
+        for part in (duration or "").split(":"):
+            total_seconds = total_seconds * 60 + float(part)
     except ValueError:
         return None
-    return int(total) or None
+    return int(total_seconds) or None
 
 
-def episodio(item: ET.Element) -> dict:
-    titulo = " ".join((item.findtext("title") or "").split())
-    m = NUMERO.match(titulo)
-    numero = int(m[1]) if m else None
-    limpio = SUFIJO.sub("", titulo[m.end():] if m else titulo).strip()
-    fecha = item.findtext("pubDate")
+def parse_feed_item(item: ET.Element) -> dict:
+    full_title = " ".join((item.findtext("title") or "").split())
+    number_match = EPISODE_NUMBER_PATTERN.match(full_title)
+    number = int(number_match[1]) if number_match else None
+    clean_title = PUBLISHER_SUFFIX_PATTERN.sub(
+        "", full_title[number_match.end() :] if number_match else full_title
+    ).strip()
+    publication_date = item.findtext("pubDate")
     try:
-        publicado_en = parsedate_to_datetime(fecha).date().isoformat() if fecha else None
+        published_on = parsedate_to_datetime(publication_date).date().isoformat() if publication_date else None
     except (TypeError, ValueError):
-        publicado_en = None
+        published_on = None
     return {
-        "numero": numero,
-        "titulo": limpio or titulo,
-        "publicado_en": publicado_en,
-        "duracion_s": segundos(item.findtext(f"{ITUNES}duration")),
-        "tipo": (item.findtext(f"{ITUNES}episodeType") or "full").strip(),
+        "numero": number,
+        "titulo": clean_title or full_title,
+        "publicado_en": published_on,
+        "duracion_s": parse_duration(item.findtext(f"{ITUNES_NAMESPACE}duration")),
+        "tipo": (item.findtext(f"{ITUNES_NAMESPACE}episodeType") or "full").strip(),
         "guid": (item.findtext("guid") or "").strip() or None,
         "enlace": (item.findtext("link") or "").strip() or None,
     }
 
 
-def episodios() -> list[dict]:
+def fetch_episodes() -> list[dict]:
     """Todos los episodios del feed, del más antiguo al más nuevo."""
-    r = requests.get(FEED, headers={"User-Agent": UA}, timeout=60)
-    r.raise_for_status()
-    canal = ET.fromstring(r.content).find("channel")
-    if canal is None:
-        raise ValueError(f"{FEED} no parece un feed RSS")
-    lista = [episodio(it) for it in canal.findall("item")]
-    return sorted(lista, key=lambda e: (e["publicado_en"] or "", e["numero"] or 0))
+    response = requests.get(FEED_URL, headers={"User-Agent": USER_AGENT}, timeout=60)
+    response.raise_for_status()
+    channel = ET.fromstring(response.content).find("channel")
+    if channel is None:
+        raise ValueError(f"{FEED_URL} no parece un feed RSS")
+    episodes = [parse_feed_item(item) for item in channel.findall("item")]
+    return sorted(episodes, key=lambda episode: (episode["publicado_en"] or "", episode["numero"] or 0))
 
 
-def revisar(lista: list[dict]) -> dict:
+def summarize_episodes(episodes: list[dict]) -> dict:
     """Cuántos traen cada dato y qué números faltan o se repiten.
 
     Los «EOM Explica» cortos van como bonus pero comparten la numeración.
     """
-    numeros = [e["numero"] for e in lista if e["numero"] is not None]
+    numbers = [episode["numero"] for episode in episodes if episode["numero"] is not None]
     return {
-        "total": len(lista),
-        "por_tipo": dict(Counter(e["tipo"] for e in lista)),
-        "con_fecha": sum(bool(e["publicado_en"]) for e in lista),
-        "con_duracion": sum(bool(e["duracion_s"]) for e in lista),
-        "sin_numero": [e["titulo"] for e in lista if e["numero"] is None],
-        "numeros_que_faltan": sorted(set(range(1, max(numeros, default=0) + 1)) - set(numeros)),
-        "numeros_repetidos": sorted(n for n, veces in Counter(numeros).items() if veces > 1),
+        "total": len(episodes),
+        "por_tipo": dict(Counter(episode["tipo"] for episode in episodes)),
+        "con_fecha": sum(bool(episode["publicado_en"]) for episode in episodes),
+        "con_duracion": sum(bool(episode["duracion_s"]) for episode in episodes),
+        "sin_numero": [episode["titulo"] for episode in episodes if episode["numero"] is None],
+        "numeros_que_faltan": sorted(set(range(1, max(numbers, default=0) + 1)) - set(numbers)),
+        "numeros_repetidos": sorted(number for number, count in Counter(numbers).items() if count > 1),
     }

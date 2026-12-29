@@ -23,7 +23,7 @@
 	let rate = $state(1);
 
 	onMount(() => {
-		let gone = false;
+		let unmounted = false;
 		createPlayer(videoBox, episode.videoId, {
 			ready: (total) => {
 				duration = total;
@@ -39,34 +39,34 @@
 				ready = false;
 			},
 		}).then(
-			(controls) => (gone ? controls.destroy() : (youtube = controls)),
+			(controls) => (unmounted ? controls.destroy() : (youtube = controls)),
 			() => (failed = true),
 		);
-		const poll = setInterval(() => {
+		const clockTimer = setInterval(() => {
 			if (ready && youtube) time = youtube.currentTime();
 		}, 250);
 		return () => {
-			gone = true;
-			clearInterval(poll);
+			unmounted = true;
+			clearInterval(clockTimer);
 			youtube?.destroy();
 		};
 	});
 
-	function seek(s: number) {
+	function seek(seconds: number) {
 		if (!ready) return;
-		time = Math.min(Math.max(s, 0), duration);
+		time = Math.min(Math.max(seconds, 0), duration);
 		youtube?.seek(time);
 	}
 
-	function toggle() {
+	function togglePlayback() {
 		if (playing) youtube?.pause();
 		else youtube?.play();
 	}
 
-	function setVolume(v: number) {
-		volume = v;
-		muted = v === 0;
-		youtube?.setVolume(v);
+	function setVolume(newVolume: number) {
+		volume = newVolume;
+		muted = newVolume === 0;
+		youtube?.setVolume(newVolume);
 		youtube?.setMuted(muted);
 	}
 
@@ -76,7 +76,7 @@
 		else youtube?.setMuted(muted);
 	}
 
-	function nextRate() {
+	function switchToNextRate() {
 		rate = RATES[(RATES.indexOf(rate) + 1) % RATES.length];
 		youtube?.setRate(rate);
 	}
@@ -98,11 +98,11 @@
 				{volume}
 				{muted}
 				{rate}
-				onToggle={toggle}
+				onToggle={togglePlayback}
 				onSkip={(delta) => seek(time + delta)}
 				onVolume={setVolume}
 				onMute={toggleMute}
-				onRate={nextRate}
+				onRate={switchToNextRate}
 			/>
 		</ProgressBar>
 	</main>

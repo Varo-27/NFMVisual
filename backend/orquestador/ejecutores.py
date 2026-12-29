@@ -13,40 +13,47 @@ import subprocess
 from functools import cached_property
 from pathlib import Path
 
-from .config import RAIZ, Config
+from .config import PROJECT_ROOT, Settings
 
-CORRIENDO, TERMINADO, FALLIDO = "corriendo", "terminado", "fallido"
-JOBS = {"transcripcion": "transcribir", "analisis": "analizar"}  # módulo de backend.pipeline de cada etapa
+RUNNING, FINISHED, FAILED = "corriendo", "terminado", "fallido"
+STAGE_MODULES = {"transcripcion": "transcribir", "analisis": "analizar"}  # módulo de backend.pipeline de cada etapa
 
 
-class Local:
+class LocalExecutor:
     """Lanza backend/pipeline/lote.sh en segundo plano; el id es el PID."""
 
-    def libre(self, enviados: list[str]) -> bool:
-        return not any(self._vivo(i) for i in enviados)
+    def is_free(self, submitted_ids: list[str]) -> bool:
+        return not any(self._is_alive(process_id) for process_id in submitted_ids)
 
-    def enviar(self, lote_dir: Path, etapas: list[str]) -> str:
-        with open(lote_dir / "lote.log", "ab") as registro:
-            p = subprocess.Popen(
-                [str(RAIZ / "backend/pipeline/lote.sh"), str(lote_dir), *(JOBS[e] for e in etapas)],
-                cwd=RAIZ, stdout=registro, stderr=subprocess.STDOUT, start_new_session=True,
+    def submit(self, batch_dir: Path, stages: list[str]) -> str:
+        with open(batch_dir / "lote.log", "ab") as log_file:
+            process = subprocess.Popen(
+                [
+                    str(PROJECT_ROOT / "backend/pipeline/lote.sh"),
+                    str(batch_dir),
+                    *(STAGE_MODULES[stage] for stage in stages),
+                ],
+                cwd=PROJECT_ROOT,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
-        return str(p.pid)
+        return str(process.pid)
 
-    def estado(self, externo_id: str, lote_dir: Path) -> str:
-        fin = lote_dir / "salida" / "terminado"
-        if fin.exists():
-            return TERMINADO if fin.read_text().strip() == "0" else FALLIDO
-        return CORRIENDO if self._vivo(externo_id) else FALLIDO
+    def get_state(self, external_id: str, batch_dir: Path) -> str:
+        exit_code_path = batch_dir / "salida" / "terminado"
+        if exit_code_path.exists():
+            return FINISHED if exit_code_path.read_text().strip() == "0" else FAILED
+        return RUNNING if self._is_alive(external_id) else FAILED
 
-    def traer(self, lote_dir: Path) -> None:
+    def fetch_results(self, batch_dir: Path) -> None:
         pass  # ya está aquí
 
-    def limpiar(self, lote_dir: Path) -> None:
-        shutil.rmtree(lote_dir / "audio", ignore_errors=True)
+    def clean_up(self, batch_dir: Path) -> None:
+        shutil.rmtree(batch_dir / "audio", ignore_errors=True)
 
     @staticmethod
-    def _vivo(pid: str) -> bool:
+    def _is_alive(pid: str) -> bool:
         try:
             os.kill(int(pid), 0)
             return True
@@ -54,7 +61,7 @@ class Local:
             return False
 
 
-class Cesga:
+class CesgaExecutor:
     """Copia el lote a $LUSTRE, lanza los jobs con sbatch y los consulta con sacct.
 
     Límites de la partición viz: 2 jobs entre activos y en cola, 1 GPU a la vez.
@@ -63,75 +70,103 @@ class Cesga:
     """
 
     # Lo que se puede cambiar en .env y necesitan los jobs.
-    VARIABLES = ("NFM_WHISPER", "NFM_LLM", "NFM_LLM_CONTEXTO", "NFM_EMBEDDINGS")
+    FORWARDED_VARIABLES = ("NFM_WHISPER", "NFM_LLM", "NFM_LLM_CONTEXTO", "NFM_EMBEDDINGS")
 
-    def __init__(self, cfg: Config) -> None:
-        self.cfg = cfg
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
 
     # -- utilidades
-    def _ssh(self, orden: str, comprobar: bool = True) -> str:
-        r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", self.cfg.cesga_host, f"bash -c {shlex.quote(orden)}"],
+    def _run_ssh(self, command: str, check: bool = True) -> str:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", self.settings.cesga_host, f"bash -c {shlex.quote(command)}"],
             capture_output=True, text=True, timeout=300,
         )
-        if comprobar and r.returncode != 0:
-            raise RuntimeError(f"ssh falló ({r.returncode}): {r.stderr.strip()[:500]}")
-        return r.stdout.strip()
+        if check and result.returncode != 0:
+            raise RuntimeError(f"ssh falló ({result.returncode}): {result.stderr.strip()[:500]}")
+        return result.stdout.strip()
 
-    def _rsync(self, origen: str, destino: str, *extra: str) -> None:
-        subprocess.run(["rsync", "-a", "--partial", *extra, "-e", "ssh -o BatchMode=yes", origen, destino],
+    def _run_rsync(self, source: str, destination: str, *extra_options: str) -> None:
+        subprocess.run(["rsync", "-a", "--partial", *extra_options, "-e", "ssh -o BatchMode=yes", source, destination],
                        check=True, timeout=3600)
 
     @cached_property
-    def _rutas(self) -> tuple[str, str]:
+    def _remote_dirs(self) -> tuple[str, str]:
         """Las carpetas remotas del entorno (con el código) y de los lotes."""
-        store, lustre = self._ssh('echo "$STORE|$LUSTRE"').split("|")
-        return self.cfg.cesga_dir or f"{store}/nfm", f"{lustre}/nfm/lotes"
+        store, lustre = self._run_ssh('echo "$STORE|$LUSTRE"').split("|")
+        return self.settings.cesga_dir or f"{store}/nfm", f"{lustre}/nfm/lotes"
 
-    def _remoto(self, lote_dir: Path) -> str:
-        return f"{self._rutas[1]}/{lote_dir.name}"
+    def _remote_batch_dir(self, batch_dir: Path) -> str:
+        return f"{self._remote_dirs[1]}/{batch_dir.name}"
 
     # -- interfaz
-    def libre(self, enviados: list[str]) -> bool:
-        return not self._ssh("squeue -h -u $USER -p viz")
+    def is_free(self, submitted_ids: list[str]) -> bool:
+        return not self._run_ssh("squeue -h -u $USER -p viz")
 
-    def enviar(self, lote_dir: Path, etapas: list[str]) -> str:
-        base, remoto, host = self._rutas[0], self._remoto(lote_dir), self.cfg.cesga_host
-        self._ssh(f"mkdir -p {remoto}/salida {base}/codigo")
+    def submit(self, batch_dir: Path, stages: list[str]) -> str:
+        remote_root, remote_batch_dir, host = (
+            self._remote_dirs[0],
+            self._remote_batch_dir(batch_dir),
+            self.settings.cesga_host,
+        )
+        self._run_ssh(f"mkdir -p {remote_batch_dir}/salida {remote_root}/codigo")
         # El código va con cada lote: así el cluster siempre corre la misma versión.
         # Solo lo que corre en el cluster (cesga/ y pipeline/), nada de datos ni audios.
-        self._rsync(f"{RAIZ}/backend/", f"{host}:{base}/codigo/backend/", "--delete", "--delete-excluded",
-                    "--exclude", "__pycache__/", "--include", "/cesga/***", "--include", "/pipeline/***",
-                    "--exclude", "*")
+        self._run_rsync(
+            f"{PROJECT_ROOT}/backend/",
+            f"{host}:{remote_root}/codigo/backend/",
+            "--delete",
+            "--delete-excluded",
+            "--exclude",
+            "__pycache__/",
+            "--include",
+            "/cesga/***",
+            "--include",
+            "/pipeline/***",
+            "--exclude",
+            "*",
+        )
         # En un lote solo de análisis, las transcripciones van en salida/transcripciones.
-        self._rsync(f"{lote_dir}/", f"{host}:{remoto}/", "--exclude", "salida/analisis/", "--exclude", "*.log")
-        shutil.rmtree(lote_dir / "audio", ignore_errors=True)  # ya está en el cluster
-        variables = {"LOTE": remoto, "NFM_DIR": base, **{v: os.environ[v] for v in self.VARIABLES if os.environ.get(v)}}
-        exportar = ",".join(["ALL", *(f"{k}={v}" for k, v in variables.items())])
-        ids: list[str] = []
-        for etapa in etapas:
-            job = JOBS[etapa]
+        self._run_rsync(
+            f"{batch_dir}/", f"{host}:{remote_batch_dir}/", "--exclude", "salida/analisis/", "--exclude", "*.log"
+        )
+        shutil.rmtree(batch_dir / "audio", ignore_errors=True)  # ya está en el cluster
+        job_variables = {
+            "BATCH_DIR": remote_batch_dir,
+            "NFM_DIR": remote_root,
+            **{name: os.environ[name] for name in self.FORWARDED_VARIABLES if os.environ.get(name)},
+        }
+        export_option = ",".join(["ALL", *(f"{name}={value}" for name, value in job_variables.items())])
+        job_ids: list[str] = []
+        for stage in stages:
+            module = STAGE_MODULES[stage]
             # afterany: también se analiza lo que dio tiempo a transcribir si el primero se quedó corto.
-            espera = f"--dependency=afterany:{ids[-1]} " if ids else ""
-            ids.append(self._ssh(
-                f"sbatch --parsable -J nfm-{job} --chdir={base}/codigo --export={exportar} {espera}"
-                f"-o {remoto}/salida/{job}-%j.log {base}/codigo/backend/cesga/job.sbatch {job}").split(";")[0])
-        return ",".join(ids)
+            dependency_option = f"--dependency=afterany:{job_ids[-1]} " if job_ids else ""
+            job_ids.append(
+                self._run_ssh(
+                    f"sbatch --parsable -J nfm-{module} --chdir={remote_root}/codigo --export={export_option} {dependency_option}"
+                    f"-o {remote_batch_dir}/salida/{module}-%j.log {remote_root}/codigo/backend/cesga/job.sbatch {module}"
+                ).split(";")[0]
+            )
+        return ",".join(job_ids)
 
-    def estado(self, externo_id: str, lote_dir: Path) -> str:
-        salida = self._ssh(f"sacct -n -P -X -j {externo_id} -o State")
-        estados = [s.split()[0] for s in salida.splitlines() if s.strip()]
-        if not estados or any(s in ("PENDING", "RUNNING", "REQUEUED", "CONFIGURING", "COMPLETING") for s in estados):
-            return CORRIENDO
-        return TERMINADO if all(s == "COMPLETED" for s in estados) else FALLIDO
+    def get_state(self, external_id: str, batch_dir: Path) -> str:
+        output = self._run_ssh(f"sacct -n -P -X -j {external_id} -o State")
+        states = [line.split()[0] for line in output.splitlines() if line.strip()]
+        if not states or any(
+            state in ("PENDING", "RUNNING", "REQUEUED", "CONFIGURING", "COMPLETING") for state in states
+        ):
+            return RUNNING
+        return FINISHED if all(state == "COMPLETED" for state in states) else FAILED
 
-    def traer(self, lote_dir: Path) -> None:
-        (lote_dir / "salida").mkdir(parents=True, exist_ok=True)
-        self._rsync(f"{self.cfg.cesga_host}:{self._remoto(lote_dir)}/salida/", f"{lote_dir}/salida/")
+    def fetch_results(self, batch_dir: Path) -> None:
+        (batch_dir / "salida").mkdir(parents=True, exist_ok=True)
+        self._run_rsync(
+            f"{self.settings.cesga_host}:{self._remote_batch_dir(batch_dir)}/salida/", f"{batch_dir}/salida/"
+        )
 
-    def limpiar(self, lote_dir: Path) -> None:
-        self._ssh(f"rm -rf {self._remoto(lote_dir)}", comprobar=False)
+    def clean_up(self, batch_dir: Path) -> None:
+        self._run_ssh(f"rm -rf {self._remote_batch_dir(batch_dir)}", check=False)
 
 
-def crear(cfg: Config) -> Local | Cesga:
-    return {"local": Local, "cesga": lambda: Cesga(cfg)}[cfg.ejecutor]()
+def create_executor(settings: Settings) -> LocalExecutor | CesgaExecutor:
+    return {"local": LocalExecutor, "cesga": lambda: CesgaExecutor(settings)}[settings.executor_name]()

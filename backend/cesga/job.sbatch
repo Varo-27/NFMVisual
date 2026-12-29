@@ -5,7 +5,7 @@
 #SBATCH --mem=32G
 #SBATCH -t 08:00:00
 # Corre un job del pipeline (transcribir o analizar) sobre un lote. Lo lanza el
-# orquestador con --export=LOTE=...,NFM_DIR=... y --chdir=$NFM_DIR/codigo; NFM_DIR es
+# orquestador con --export=BATCH_DIR=...,NFM_DIR=... y --chdir=$NFM_DIR/codigo; NFM_DIR es
 # la carpeta que prepara preparar_entorno.sh.
 set -euo pipefail
 
@@ -22,5 +22,5 @@ export PATH=$NFM_DIR/venv/bin:$NFM_DIR/bin:$PATH   # bin/ffmpeg es estático
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 # Deja de empezar episodios 10 minutos antes del límite de 8 h.
-hasta=$(( $(date +%s) + 8 * 3600 - 600 ))
-python -m "backend.pipeline.$1" "$LOTE" --hasta "$hasta"
+deadline=$(( $(date +%s) + 8 * 3600 - 600 ))
+python -m "backend.pipeline.$1" "$BATCH_DIR" --hasta "$deadline"

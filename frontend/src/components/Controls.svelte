@@ -17,7 +17,7 @@
 		rate: number;
 		onToggle: () => void;
 		onSkip: (delta: number) => void;
-		onVolume: (v: number) => void;
+		onVolume: (volume: number) => void;
 		onMute: () => void;
 		onRate: () => void;
 	}

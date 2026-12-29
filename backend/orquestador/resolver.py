@@ -16,74 +16,92 @@ import requests
 from psycopg.types.json import Json
 
 from backend.pipeline.comun import log
-from backend.pipeline.similitud import fichas, solape
+from backend.pipeline.similitud import extract_keywords, jaccard_similarity
 
-from .bd import conexion
-from .config import UA, Config
-from .pasos import id_obra
+from .bd import connect
+from .config import USER_AGENT, Settings
+from .pasos import get_or_create_work_id
 
-UMBRAL = 0.5
-POR_EJECUCION = 40
+MIN_TITLE_SIMILARITY = 0.5
+WORKS_PER_RUN = 40
 
 
-def buscar_eom(consulta: str) -> list[dict]:
-    r = requests.get(
+def search_el_orden_mundial(query: str) -> list[dict]:
+    response = requests.get(
         "https://elordenmundial.com/wp-json/wp/v2/search",
-        params={"search": consulta, "per_page": 5, "subtype": "post"},
-        headers={"User-Agent": UA}, timeout=20,
+        params={"search": query, "per_page": 5, "subtype": "post"},
+        headers={"User-Agent": USER_AGENT}, timeout=20,
     )
-    r.raise_for_status()
-    return [{"titulo": html.unescape(x["title"]), "url": x["url"], "autor": None, "fuente": "elordenmundial"} for x in r.json()]
-
-
-def buscar_libro(titulo: str, autor: str | None) -> list[dict]:
-    r = requests.get(
-        "https://openlibrary.org/search.json",
-        params={"q": f"{titulo} {autor or ''}".strip(), "fields": "key,title,author_name,first_publish_year", "limit": 5},
-        headers={"User-Agent": UA}, timeout=30,
-    )
-    r.raise_for_status()
+    response.raise_for_status()
     return [
-        {"titulo": d["title"], "autor": ", ".join(d.get("author_name", [])[:2]) or None,
-         "url": f"https://openlibrary.org{d['key']}", "anio": d.get("first_publish_year"), "fuente": "openlibrary"}
-        for d in r.json().get("docs", [])
+        {"titulo": html.unescape(article["title"]), "url": article["url"], "autor": None, "fuente": "elordenmundial"}
+        for article in response.json()
     ]
 
 
-def resolver(cfg: Config) -> None:
-    with conexion(cfg.bd_url) as con:
-        refs = con.execute(
+def search_open_library(title: str, author: str | None) -> list[dict]:
+    response = requests.get(
+        "https://openlibrary.org/search.json",
+        params={
+            "q": f"{title} {author or ''}".strip(),
+            "fields": "key,title,author_name,first_publish_year",
+            "limit": 5,
+        },
+        headers={"User-Agent": USER_AGENT},
+        timeout=30,
+    )
+    response.raise_for_status()
+    return [
+        {
+            "titulo": book["title"],
+            "autor": ", ".join(book.get("author_name", [])[:2]) or None,
+            "url": f"https://openlibrary.org{book['key']}",
+            "anio": book.get("first_publish_year"),
+            "fuente": "openlibrary",
+        }
+        for book in response.json().get("docs", [])
+    ]
+
+
+def resolve_works(settings: Settings) -> None:
+    with connect(settings.database_url) as connection:
+        references = connection.execute(
             """select id, descripcion, detalle from referencias
                where tipo = 'obra' and obra_id is null and estado = 'dudosa' and not (detalle ? 'resolucion')
-               order by id limit %s""", (POR_EJECUCION,)).fetchall()
-        enlazadas = 0
-        for r in refs:
-            d = r["detalle"]
-            tipo, titulo, autor = d["obra_tipo"], d["titulo"].strip(), d["autor"]
-            consulta = titulo or r["descripcion"]
-            candidatos: list[dict] = []
+               order by id limit %s""", (WORKS_PER_RUN,)).fetchall()
+        linked_count = 0
+        for reference in references:
+            detail = reference["detalle"]
+            work_type, title, author = detail["obra_tipo"], detail["titulo"].strip(), detail["autor"]
+            query = title or reference["descripcion"]
+            candidates: list[dict] = []
             try:
-                if tipo == "libro" and titulo:
-                    candidatos = buscar_libro(titulo, autor)
-                elif tipo in ("articulo", "informe") and consulta:
-                    candidatos = buscar_eom(consulta)
-            except requests.RequestException as e:
-                log(f"Resolver: fallo de red con la referencia {r['id']}: {e}")
+                if work_type == "libro" and title:
+                    candidates = search_open_library(title, author)
+                elif work_type in ("articulo", "informe") and query:
+                    candidates = search_el_orden_mundial(query)
+            except requests.RequestException as error:
+                log(f"Resolver: fallo de red con la referencia {reference['id']}: {error}")
                 continue
-            for c in candidatos:
-                c["parecido"] = round(solape(set(fichas(consulta)), set(fichas(c["titulo"]))), 2)
-            candidatos.sort(key=lambda c: -c["parecido"])
-            elegido = candidatos[0] if candidatos and candidatos[0]["parecido"] >= UMBRAL else None
-            obra = None
-            if elegido:
-                obra = id_obra(con, tipo, elegido["titulo"], elegido["autor"] or autor, elegido["url"])
-                enlazadas += 1
-            elif titulo:
-                obra = id_obra(con, tipo, titulo, autor, None)  # sin URL, pero ya es un nodo del grafo
-            resolucion = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                          "candidatos": candidatos[:5], "elegido": elegido["url"] if elegido else None}
-            con.execute("update referencias set obra_id = %s, detalle = detalle || %s::jsonb where id = %s",
-                        (obra, Json({"resolucion": resolucion}), r["id"]))
-            con.commit()
+            for candidate in candidates:
+                candidate["parecido"] = round(
+                    jaccard_similarity(set(extract_keywords(query)), set(extract_keywords(candidate["titulo"]))), 2
+                )
+            candidates.sort(key=lambda candidate: -candidate["parecido"])
+            chosen = candidates[0] if candidates and candidates[0]["parecido"] >= MIN_TITLE_SIMILARITY else None
+            work_id = None
+            if chosen:
+                work_id = get_or_create_work_id(
+                    connection, work_type, chosen["titulo"], chosen["autor"] or author, chosen["url"]
+                )
+                linked_count += 1
+            elif title:
+                # Sin URL, pero ya es un nodo del grafo.
+                work_id = get_or_create_work_id(connection, work_type, title, author, None)
+            resolution = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                          "candidatos": candidates[:5], "elegido": chosen["url"] if chosen else None}
+            connection.execute("update referencias set obra_id = %s, detalle = detalle || %s::jsonb where id = %s",
+                               (work_id, Json({"resolucion": resolution}), reference["id"]))
+            connection.commit()
             time.sleep(1)
-    log(f"Resolver: {len(refs)} obras revisadas, {enlazadas} enlazadas")
+    log(f"Resolver: {len(references)} obras revisadas, {linked_count} enlazadas")
