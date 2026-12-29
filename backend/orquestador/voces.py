@@ -10,14 +10,11 @@ a la biblioteca con que se reconoce a esa persona en los demás episodios.
 
 from __future__ import annotations
 
+from backend.pipeline.comun import mmss
+
 from .bd import conexion
 from .config import Config
-from .pasos import _persona
-
-
-def _mmss(s: float) -> str:
-    s = int(s)
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+from .pasos import id_persona
 
 
 def listar(cfg: Config, youtube_id: str) -> None:
@@ -32,16 +29,16 @@ def listar(cfg: Config, youtube_id: str) -> None:
                where h.episodio_id = %s order by h.etiqueta""", (ep["id"],)).fetchall()
         for h in huellas:
             origen = f"{h['origen']}, {h['confianza']:.2f}" if h["origen"] else "sin nombre"
-            print(f"{h['etiqueta']}  {h['nombre'] or '?'} ({origen}, {h['estado']})  {(h['segundos'] or 0) / 60:.1f} min")
+            print(f"{h['etiqueta']}  {h['nombre'] or '?'} ({origen}, {h['estado']})  {h['segundos'] / 60:.1f} min")
             if h["inicio"] is not None:
-                print(f"   {_mmss(h['inicio'])}-{_mmss(h['fin'])}  https://youtu.be/{youtube_id}?t={int(h['inicio'])}")
+                print(f"   {mmss(h['inicio'])}-{mmss(h['fin'])}  https://youtu.be/{youtube_id}?t={int(h['inicio'])}")
         if not huellas:
             print("Sin voces: el episodio no está transcrito.")
 
 
 def asignar(cfg: Config, youtube_id: str, etiqueta: str, nombre: str) -> None:
     with conexion(cfg.bd_url) as con:
-        persona = None if nombre == "-" else _persona(con, nombre.strip())
+        persona = None if nombre == "-" else id_persona(con, nombre.strip())
         fila = con.execute(
             """update huellas h set persona_id = %s, origen = 'manual', confianza = 1, estado = %s
                from episodios e where e.id = h.episodio_id and e.youtube_id = %s and h.etiqueta = %s
@@ -49,5 +46,4 @@ def asignar(cfg: Config, youtube_id: str, etiqueta: str, nombre: str) -> None:
             (persona, "confirmada" if persona else "descartada", youtube_id, etiqueta)).fetchone()
         if not fila:
             raise SystemExit(f"No hay {etiqueta} en {youtube_id}")
-        con.commit()
     print(f"{youtube_id} {etiqueta}: {'nadie' if persona is None else nombre}")

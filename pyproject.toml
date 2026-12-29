@@ -1,8 +1,7 @@
 [project]
 name = "neefdmvisu"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+description = "Pipeline de NFMVisual: transcribe el podcast No es el fin del mundo y extrae sus referencias"
 requires-python = ">=3.12"
 dependencies = [
     "imageio-ffmpeg>=0.8.1",

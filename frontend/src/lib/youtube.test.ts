@@ -1,18 +1,19 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { createPlayer, loadIframeApi } from './youtube';
-
-test('loadIframeApi rechaza si YouTube no llega', async () => {
-	vi.useFakeTimers();
-	const win = { document: { createElement: () => ({}), head: { append() {} } } } as unknown as Window;
-	const result = expect(loadIframeApi(win, 100)).rejects.toThrow();
-	await vi.advanceTimersByTimeAsync(100);
-	await result;
-	vi.useRealTimers();
-});
+import { createPlayer } from './youtube';
 
 afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+test('falla si la API de YouTube no llega', async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal('window', {});
+	vi.stubGlobal('document', { createElement: () => ({}), head: { append() {} } });
+	const on = { ready: vi.fn(), playing: vi.fn(), error: vi.fn() };
+	const result = expect(createPlayer({} as HTMLElement, 'id', on)).rejects.toThrow();
+	await vi.advanceTimersByTimeAsync(10000);
+	await result;
 });
 
 async function fakePlayer(getDuration: () => number) {

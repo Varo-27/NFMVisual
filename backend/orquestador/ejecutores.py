@@ -8,30 +8,29 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
+from functools import cached_property
 from pathlib import Path
 
 from .config import RAIZ, Config
 
 CORRIENDO, TERMINADO, FALLIDO = "corriendo", "terminado", "fallido"
+JOBS = {"transcripcion": "transcribir", "analisis": "analizar"}  # módulo de backend.pipeline de cada etapa
 
 
 class Local:
     """Lanza backend/pipeline/lote.sh en segundo plano; el id es el PID."""
 
-    def __init__(self, cfg: Config) -> None:
-        self.cfg = cfg
-
-    def huecos(self, enviados: list[str]) -> int:
-        return 0 if any(self._vivo(i) for i in enviados) else 1
+    def libre(self, enviados: list[str]) -> bool:
+        return not any(self._vivo(i) for i in enviados)
 
     def enviar(self, lote_dir: Path, etapas: list[str]) -> str:
-        log = open(lote_dir / "lote.log", "ab")
-        env = dict(os.environ, NFM_LLM=self.cfg.llm, NFM_WHISPER=self.cfg.whisper)
-        p = subprocess.Popen(
-            [str(RAIZ / "backend/pipeline/lote.sh"), str(lote_dir), *etapas],
-            cwd=RAIZ, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True,
-        )
+        with open(lote_dir / "lote.log", "ab") as registro:
+            p = subprocess.Popen(
+                [str(RAIZ / "backend/pipeline/lote.sh"), str(lote_dir), *(JOBS[e] for e in etapas)],
+                cwd=RAIZ, stdout=registro, stderr=subprocess.STDOUT, start_new_session=True,
+            )
         return str(p.pid)
 
     def estado(self, externo_id: str, lote_dir: Path) -> str:
@@ -44,7 +43,7 @@ class Local:
         pass  # ya está aquí
 
     def limpiar(self, lote_dir: Path) -> None:
-        pass
+        shutil.rmtree(lote_dir / "audio", ignore_errors=True)
 
     @staticmethod
     def _vivo(pid: str) -> bool:
@@ -63,9 +62,11 @@ class Cesga:
     cada vez.
     """
 
+    # Lo que se puede cambiar en .env y necesitan los jobs.
+    VARIABLES = ("NFM_WHISPER", "NFM_LLM", "NFM_LLM_CONTEXTO", "NFM_EMBEDDINGS")
+
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self._rutas: dict[str, str] | None = None
 
     # -- utilidades
     def _ssh(self, orden: str, comprobar: bool = True) -> str:
@@ -81,42 +82,40 @@ class Cesga:
         subprocess.run(["rsync", "-a", "--partial", *extra, "-e", "ssh -o BatchMode=yes", origen, destino],
                        check=True, timeout=3600)
 
-    def rutas(self) -> dict[str, str]:
-        if self._rutas is None:
-            store, lustre, usuario = self._ssh('echo "$STORE|$LUSTRE|$USER"').split("|")
-            base = self.cfg.cesga_dir or f"{store}/nfm"
-            self._rutas = {"base": base, "lotes": f"{lustre}/nfm/lotes", "usuario": usuario}
-        return self._rutas
+    @cached_property
+    def _rutas(self) -> tuple[str, str]:
+        """Las carpetas remotas del entorno (con el código) y de los lotes."""
+        store, lustre = self._ssh('echo "$STORE|$LUSTRE"').split("|")
+        return self.cfg.cesga_dir or f"{store}/nfm", f"{lustre}/nfm/lotes"
 
     def _remoto(self, lote_dir: Path) -> str:
-        return f"{self.rutas()['lotes']}/{lote_dir.name}"
+        return f"{self._rutas[1]}/{lote_dir.name}"
 
     # -- interfaz
-    def huecos(self, enviados: list[str]) -> int:
-        usados = self._ssh(f"squeue -h -u {self.rutas()['usuario']} -p viz | wc -l")
-        return 1 if int(usados or 0) == 0 else 0
+    def libre(self, enviados: list[str]) -> bool:
+        return not self._ssh("squeue -h -u $USER -p viz")
 
     def enviar(self, lote_dir: Path, etapas: list[str]) -> str:
-        r, remoto = self.rutas(), self._remoto(lote_dir)
-        h = self.cfg.cesga_host
-        self._ssh(f"mkdir -p {remoto}/salida {r['base']}/codigo")
+        base, remoto, host = self._rutas[0], self._remoto(lote_dir), self.cfg.cesga_host
+        self._ssh(f"mkdir -p {remoto}/salida {base}/codigo")
         # El código va con cada lote: así el cluster siempre corre la misma versión.
         # Solo lo que corre en el cluster (cesga/ y pipeline/), nada de datos ni audios.
-        self._rsync(f"{RAIZ}/backend/", f"{h}:{r['base']}/codigo/backend/", "--delete", "--delete-excluded",
+        self._rsync(f"{RAIZ}/backend/", f"{host}:{base}/codigo/backend/", "--delete", "--delete-excluded",
                     "--exclude", "__pycache__/", "--include", "/cesga/***", "--include", "/pipeline/***",
                     "--exclude", "*")
         # En un lote solo de análisis, las transcripciones van en salida/transcripciones.
-        self._rsync(f"{lote_dir}/", f"{h}:{remoto}/", "--exclude", "salida/analisis/", "--exclude", "*.log")
-        comun = (f"--parsable --chdir={r['base']}/codigo "
-                 f"--export=ALL,LOTE={remoto},NFM_DIR={r['base']},NFM_LLM={self.cfg.llm},NFM_WHISPER={self.cfg.whisper}")
-        ids = []
-        if "transcripcion" in etapas:
-            ids.append(self._ssh(f"sbatch {comun} -o {remoto}/salida/transcribir-%j.log "
-                                 f"{r['base']}/codigo/backend/cesga/transcribir.sbatch").split(";")[0])
-        if "analisis" in etapas:
-            dep = f"--dependency=afterany:{ids[0]} " if ids else ""
-            ids.append(self._ssh(f"sbatch {comun} {dep}-o {remoto}/salida/analizar-%j.log "
-                                 f"{r['base']}/codigo/backend/cesga/analizar.sbatch").split(";")[0])
+        self._rsync(f"{lote_dir}/", f"{host}:{remoto}/", "--exclude", "salida/analisis/", "--exclude", "*.log")
+        shutil.rmtree(lote_dir / "audio", ignore_errors=True)  # ya está en el cluster
+        variables = {"LOTE": remoto, "NFM_DIR": base, **{v: os.environ[v] for v in self.VARIABLES if os.environ.get(v)}}
+        exportar = ",".join(["ALL", *(f"{k}={v}" for k, v in variables.items())])
+        ids: list[str] = []
+        for etapa in etapas:
+            job = JOBS[etapa]
+            # afterany: también se analiza lo que dio tiempo a transcribir si el primero se quedó corto.
+            espera = f"--dependency=afterany:{ids[-1]} " if ids else ""
+            ids.append(self._ssh(
+                f"sbatch --parsable -J nfm-{job} --chdir={base}/codigo --export={exportar} {espera}"
+                f"-o {remoto}/salida/{job}-%j.log {base}/codigo/backend/cesga/job.sbatch {job}").split(";")[0])
         return ",".join(ids)
 
     def estado(self, externo_id: str, lote_dir: Path) -> str:
@@ -134,5 +133,5 @@ class Cesga:
         self._ssh(f"rm -rf {self._remoto(lote_dir)}", comprobar=False)
 
 
-def crear(cfg: Config):
-    return {"local": Local, "cesga": Cesga}[cfg.ejecutor](cfg)
+def crear(cfg: Config) -> Local | Cesga:
+    return {"local": Local, "cesga": lambda: Cesga(cfg)}[cfg.ejecutor]()

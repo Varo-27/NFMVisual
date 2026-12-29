@@ -7,21 +7,22 @@
 	import VolumeX from '@lucide/svelte/icons/volume-x';
 	import { formatTime } from '../lib/time';
 
-	let { playing, ready, time, duration, volume, muted, rate, onToggle, onSkip, onVolume, onMute, onRate } =
-		$props<{
-			playing: boolean;
-			ready: boolean;
-			time: number;
-			duration: number;
-			volume: number;
-			muted: boolean;
-			rate: number;
-			onToggle: () => void;
-			onSkip: (delta: number) => void;
-			onVolume: (v: number) => void;
-			onMute: () => void;
-			onRate: () => void;
-		}>();
+	interface Props {
+		playing: boolean;
+		ready: boolean;
+		time: number;
+		duration: number;
+		volume: number;
+		muted: boolean;
+		rate: number;
+		onToggle: () => void;
+		onSkip: (delta: number) => void;
+		onVolume: (v: number) => void;
+		onMute: () => void;
+		onRate: () => void;
+	}
+	let { playing, ready, time, duration, volume, muted, rate, onToggle, onSkip, onVolume, onMute, onRate }: Props =
+		$props();
 </script>
 
 <div class="row">

@@ -2,12 +2,13 @@
 	import { activeSegment, formatTime, shouldFollow, speakerLabel } from '../lib/time';
 	import type { Segment } from '../lib/types';
 
-	let { segments, time, ready, onSeek } = $props<{
+	interface Props {
 		segments: Segment[];
 		time: number;
 		ready: boolean;
 		onSeek: (s: number) => void;
-	}>();
+	}
+	let { segments, time, ready, onSeek }: Props = $props();
 
 	let list: HTMLOListElement;
 	let lastUserScroll: number | null = null;

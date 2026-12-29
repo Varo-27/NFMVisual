@@ -15,11 +15,13 @@ from urllib.parse import urlparse
 import requests
 import yt_dlp
 
+from .config import UA
+
+CANAL = "https://www.youtube.com/@NFMpodcast/videos"
+
 # Pista original en español. El canal tiene doblajes automáticos (inglés,
 # portugués, árabe) y en algunos listados el inglés sale como pista por defecto.
 FORMATO_AUDIO = "ba[language^=?es][acodec=opus][abr<=?56]/ba[language^=?es][abr<=?72]/ba[language^=?es]"
-
-UA = "Mozilla/5.0 (X11; Linux x86_64) nfm-visu/0.1"
 
 # Enlaces de la descripción que no son contenido citado.
 DOMINIOS_IGNORADOS = (
@@ -61,8 +63,8 @@ def _extraer(url: str, op: dict, download: bool = False) -> dict:
         raise
 
 
-def listar_canal(url: str, cookies: str | None = None) -> list[dict]:
-    info = _extraer(url, _opciones(cookies, extract_flat="in_playlist"))
+def listar_canal(cookies: str | None) -> list[dict]:
+    info = _extraer(CANAL, _opciones(cookies, extract_flat="in_playlist"))
     return [
         {"youtube_id": e["id"], "titulo": e.get("title") or "", "duracion_s": int(e["duration"]) if e.get("duration") else None}
         for e in info.get("entries") or []
@@ -70,18 +72,17 @@ def listar_canal(url: str, cookies: str | None = None) -> list[dict]:
     ]
 
 
-def metadatos(youtube_id: str, cookies: str | None = None) -> dict:
+def metadatos(youtube_id: str, cookies: str | None) -> dict:
     info = _extraer(f"https://www.youtube.com/watch?v={youtube_id}", _opciones(cookies, skip_download=True))
     fecha = info.get("upload_date")
     return {
         "titulo": info.get("title"),
         "publicado_en": f"{fecha[:4]}-{fecha[4:6]}-{fecha[6:]}" if fecha else None,
-        "duracion_s": info.get("duration"),
         "descripcion": info.get("description") or "",
     }
 
 
-def descargar_audio(youtube_id: str, carpeta: Path, cookies: str | None = None) -> Path:
+def descargar_audio(youtube_id: str, carpeta: Path, cookies: str | None) -> Path:
     carpeta.mkdir(parents=True, exist_ok=True)
     op = _opciones(cookies, format=FORMATO_AUDIO, outtmpl=str(carpeta / f"{youtube_id}.%(ext)s"))
     info = _extraer(f"https://www.youtube.com/watch?v={youtube_id}", op, download=True)
@@ -112,16 +113,13 @@ def resumen(descripcion: str, maximo: int = 600) -> str:
 
 def enlaces(descripcion: str) -> list[str]:
     urls = re.findall(r"https?://[^\s<>\"'⁠)]+", descripcion)
-    vistos, resultado = set(), []
+    resultado = []
     for u in urls:
         u = u.rstrip(".,;:⁠")
-        bajo = u.lower()
-        if any(d in bajo for d in DOMINIOS_IGNORADOS) or any(r in urlparse(bajo).path for r in RUTAS_IGNORADAS):
-            continue
-        if urlparse(bajo).netloc.endswith("elordenmundial.com") and urlparse(bajo).path in ("", "/"):
-            continue
-        if u not in vistos:
-            vistos.add(u)
+        p = urlparse(u.lower())
+        portada_eom = p.netloc.endswith("elordenmundial.com") and p.path in ("", "/")
+        ignorado = any(d in u.lower() for d in DOMINIOS_IGNORADOS) or any(r in p.path for r in RUTAS_IGNORADAS)
+        if not portada_eom and not ignorado and u not in resultado:
             resultado.append(u)
     return resultado
 
@@ -130,19 +128,18 @@ def titulo_enlace(url: str) -> str | None:
     """Título de la página. Para El Orden Mundial, por su API de WordPress."""
     try:
         p = urlparse(url)
-        if p.netloc.endswith("elordenmundial.com"):
-            slug = [s for s in p.path.split("/") if s]
-            if slug:
-                r = requests.get(
-                    "https://elordenmundial.com/wp-json/wp/v2/posts",
-                    params={"slug": slug[-1], "_fields": "title"},
-                    headers={"User-Agent": UA},
-                    timeout=15,
-                )
-                if r.ok and r.json():
-                    return html.unescape(r.json()[0]["title"]["rendered"])
+        slug = p.path.rstrip("/").split("/")[-1]
+        if p.netloc.endswith("elordenmundial.com") and slug:
+            r = requests.get(
+                "https://elordenmundial.com/wp-json/wp/v2/posts",
+                params={"slug": slug, "_fields": "title"},
+                headers={"User-Agent": UA},
+                timeout=15,
+            )
+            if r.ok and r.json():
+                return html.unescape(r.json()[0]["title"]["rendered"])
         r = requests.get(url, headers={"User-Agent": UA}, timeout=15, stream=True)
-        trozo = next(r.iter_content(65536, decode_unicode=False), b"").decode("utf-8", "ignore")
+        trozo = next(r.iter_content(65536), b"").decode("utf-8", "ignore")
         m = re.search(r"<title[^>]*>(.*?)</title>", trozo, re.S | re.I)
         return html.unescape(m.group(1)).strip()[:300] if m else None
     except requests.RequestException:

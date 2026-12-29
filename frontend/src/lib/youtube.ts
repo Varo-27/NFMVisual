@@ -1,5 +1,5 @@
 const API_URL = 'https://www.youtube.com/iframe_api';
-const READY_TIMEOUT_MS = 10000;
+const TIMEOUT_MS = 10000;
 
 export interface YouTubeControls {
 	play(): void;
@@ -18,30 +18,30 @@ export interface YouTubeEvents {
 	error(): void;
 }
 
-export function loadIframeApi(win: Window, timeoutMs = 10000): Promise<any> {
-	const w = win as any;
+function loadIframeApi(): Promise<any> {
+	const w = window as any;
 	if (w.YT?.Player) return Promise.resolve(w.YT);
 	return new Promise((resolve, reject) => {
 		const fail = () => reject(new Error('No se pudo cargar la API de YouTube'));
-		const timer = setTimeout(fail, timeoutMs);
+		const timer = setTimeout(fail, TIMEOUT_MS);
 		w.onYouTubeIframeAPIReady = () => {
 			clearTimeout(timer);
 			resolve(w.YT);
 		};
-		const script = win.document.createElement('script');
+		const script = document.createElement('script');
 		script.src = API_URL;
 		script.onerror = fail;
-		win.document.head.append(script);
+		document.head.append(script);
 	});
 }
 
 export async function createPlayer(el: HTMLElement, videoId: string, on: YouTubeEvents): Promise<YouTubeControls> {
-	const YT = await loadIframeApi(window);
+	const YT = await loadIframeApi();
 	// YouTube sustituye este nodo por su iframe; `el` sigue siendo nuestro.
 	const mount = el.appendChild(document.createElement('div'));
 	// El iframe puede estar bloqueado aunque la API cargue, y la duración llegar tarde.
 	let waitDuration: ReturnType<typeof setInterval> | undefined;
-	const waitReady = setTimeout(() => on.error(), READY_TIMEOUT_MS);
+	const waitReady = setTimeout(() => on.error(), TIMEOUT_MS);
 	const onReady = () => {
 		clearTimeout(waitReady);
 		on.ready(player.getDuration());

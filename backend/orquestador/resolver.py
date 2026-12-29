@@ -13,21 +13,17 @@ import time
 from datetime import datetime, timezone
 
 import requests
+from psycopg.types.json import Json
 
 from backend.pipeline.comun import log
-from backend.pipeline.similitud import fichas
+from backend.pipeline.similitud import fichas, solape
 
-from .bd import Json, conexion
-from .config import Config
-from .pasos import _obra
-from .youtube import UA
+from .bd import conexion
+from .config import UA, Config
+from .pasos import id_obra
 
 UMBRAL = 0.5
-
-
-def parecido(a: str, b: str) -> float:
-    fa, fb = set(fichas(a)), set(fichas(b))
-    return len(fa & fb) / max(len(fa | fb), 1)
+POR_EJECUCION = 40
 
 
 def buscar_eom(consulta: str) -> list[dict]:
@@ -54,17 +50,17 @@ def buscar_libro(titulo: str, autor: str | None) -> list[dict]:
     ]
 
 
-def resolver(cfg: Config, limite: int = 40) -> None:
+def resolver(cfg: Config) -> None:
     with conexion(cfg.bd_url) as con:
         refs = con.execute(
             """select id, descripcion, detalle from referencias
                where tipo = 'obra' and obra_id is null and estado = 'dudosa' and not (detalle ? 'resolucion')
-               order by id limit %s""", (limite,)).fetchall()
+               order by id limit %s""", (POR_EJECUCION,)).fetchall()
         enlazadas = 0
         for r in refs:
             d = r["detalle"]
-            tipo, titulo, autor = d.get("obra_tipo") or "otro", (d.get("titulo") or "").strip(), d.get("autor")
-            consulta = titulo or r["descripcion"] or ""
+            tipo, titulo, autor = d["obra_tipo"], d["titulo"].strip(), d["autor"]
+            consulta = titulo or r["descripcion"]
             candidatos: list[dict] = []
             try:
                 if tipo == "libro" and titulo:
@@ -75,15 +71,15 @@ def resolver(cfg: Config, limite: int = 40) -> None:
                 log(f"Resolver: fallo de red con la referencia {r['id']}: {e}")
                 continue
             for c in candidatos:
-                c["parecido"] = round(parecido(consulta, c["titulo"]), 2)
+                c["parecido"] = round(solape(set(fichas(consulta)), set(fichas(c["titulo"]))), 2)
             candidatos.sort(key=lambda c: -c["parecido"])
             elegido = candidatos[0] if candidatos and candidatos[0]["parecido"] >= UMBRAL else None
             obra = None
             if elegido:
-                obra = _obra(con, tipo, elegido["titulo"], elegido.get("autor") or autor, elegido["url"])
+                obra = id_obra(con, tipo, elegido["titulo"], elegido["autor"] or autor, elegido["url"])
                 enlazadas += 1
             elif titulo:
-                obra = _obra(con, tipo, titulo, autor, None)  # sin URL, pero ya es un nodo del grafo
+                obra = id_obra(con, tipo, titulo, autor, None)  # sin URL, pero ya es un nodo del grafo
             resolucion = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                           "candidatos": candidatos[:5], "elegido": elegido["url"] if elegido else None}
             con.execute("update referencias set obra_id = %s, detalle = detalle || %s::jsonb where id = %s",

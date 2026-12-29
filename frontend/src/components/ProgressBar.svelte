@@ -8,14 +8,15 @@
 	import { bubbleLayout, formatTime, isLit, percent, pinRows } from '../lib/time';
 	import type { Reference } from '../lib/types';
 
-	let { time, duration, ready, references, onSeek, children } = $props<{
+	interface Props {
 		time: number;
 		duration: number;
 		ready: boolean;
 		references: Reference[];
 		onSeek: (s: number) => void;
 		children?: Snippet;
-	}>();
+	}
+	let { time, duration, ready, references, onSeek, children }: Props = $props();
 
 	const BUBBLE_WIDTH = 600;
 	const ROW_HEIGHT = 38;
@@ -71,7 +72,7 @@
 
 		<div class="pins" style:height="{rowCount * ROW_HEIGHT + 10}px">
 			{#each duration > 0 ? references : [] as reference, i}
-				{@const Icon = ICONS[reference.type as keyof typeof ICONS]}
+				{@const Icon = ICONS[reference.type]}
 				<button
 					class="pin {reference.type}"
 					class:lit={isLit(reference.t, time)}
@@ -90,7 +91,7 @@
 	</div>
 
 	{#if open}
-		{@const Icon = ICONS[open.type as keyof typeof ICONS]}
+		{@const Icon = ICONS[open.type]}
 		<article class="bubble {open.type}" style:width="{width}px" style:margin-left="{layout.left}px">
 			<div class="tail" style:left="{layout.tail}px"></div>
 			<p class="kind"><Icon size={18} />{LABELS[open.type]}</p>

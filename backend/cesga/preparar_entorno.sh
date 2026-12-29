@@ -31,8 +31,8 @@ bin/uv pip install --python venv/bin/python -c "$CESGA/restricciones.txt" \
 ln -sf "$(venv/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" bin/ffmpeg
 
 echo "== Ollama: $LLM y $EMBEDDINGS"
-module load ${NFM_OLLAMA_MODULO:-cesga/2020 ollama/0.12.9}
-command -v ollama >/dev/null || { echo "No encuentro ollama: revisa NFM_OLLAMA_MODULO" >&2; exit 1; }
+module load cesga/2020 ollama/0.12.9
+command -v ollama >/dev/null || { echo "No encuentro ollama tras cargar su módulo" >&2; exit 1; }
 # Los modelos van a $STORE: en $HOME (20 GB) no caben con holgura.
 export OLLAMA_MODELS=$NFM_DIR/ollama/modelos OLLAMA_HOST=127.0.0.1:$(( 20000 + RANDOM % 20000 ))
 ollama serve >"$NFM_DIR/ollama/serve-preparar.log" 2>&1 &

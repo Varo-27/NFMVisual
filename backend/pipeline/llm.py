@@ -6,8 +6,8 @@ En el CESGA cada job arranca su propio `ollama serve` en un puerto libre de
 
 from __future__ import annotations
 
+import json
 import os
-import shutil
 import socket
 import subprocess
 import time
@@ -15,6 +15,23 @@ import time
 import requests
 
 from .comun import log
+
+# Piezas de los esquemas JSON con que se fuerza la forma de las respuestas.
+TEXTO = {"type": "string"}
+NUMERO = {"type": "number"}
+
+
+def uno_de(valores: list[str]) -> dict:
+    return {"type": "string", "enum": valores}
+
+
+def lista(elemento: dict) -> dict:
+    return {"type": "array", "items": elemento}
+
+
+def objeto(**campos: dict) -> dict:
+    """Todos los campos son obligatorios, y el modelo los escribe en este orden."""
+    return {"type": "object", "properties": campos, "required": list(campos)}
 
 
 def _puerto_libre() -> int:
@@ -24,14 +41,13 @@ def _puerto_libre() -> int:
 
 
 class Ollama:
-    def __init__(self, modelo: str, contexto: int = 16384, arrancar: bool | None = None) -> None:
-        self.modelo = modelo
-        self.contexto = contexto
+    def __init__(self) -> None:
+        self.modelo = os.environ.get("NFM_LLM", "qwen3:14b")
+        self.modelo_embeddings = os.environ.get("NFM_EMBEDDINGS", "qwen3-embedding:0.6b")
+        self.contexto = int(os.environ.get("NFM_LLM_CONTEXTO", "16384"))
         self.proceso: subprocess.Popen | None = None
         self.tokens = {"entrada": 0, "salida": 0, "llamadas": 0}
-        if arrancar is None:
-            arrancar = os.environ.get("NFM_OLLAMA_ARRANCAR") == "1"
-        if arrancar:
+        if os.environ.get("NFM_OLLAMA_ARRANCAR") == "1":
             self.url = f"http://127.0.0.1:{_puerto_libre()}"
             self._arrancar()
         else:
@@ -39,9 +55,6 @@ class Ollama:
         self._comprobar_modelo()
 
     def _arrancar(self) -> None:
-        binario = os.environ.get("NFM_OLLAMA_BIN") or shutil.which("ollama")
-        if not binario:
-            raise RuntimeError("No encuentro el binario de ollama (NFM_OLLAMA_BIN)")
         env = dict(os.environ)
         env["OLLAMA_HOST"] = self.url.removeprefix("http://")
         env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
@@ -49,7 +62,7 @@ class Ollama:
         env.setdefault("OLLAMA_NUM_PARALLEL", "1")
         log(f"Arrancando ollama en {self.url}")
         self.proceso = subprocess.Popen(
-            [binario, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
+            ["ollama", "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
         )
         for _ in range(120):
             try:
@@ -74,7 +87,6 @@ class Ollama:
         mensajes: list[dict],
         formato: dict | None = None,
         herramientas: list[dict] | None = None,
-        temperatura: float = 0.1,
         max_tokens: int = 4096,
     ) -> dict:
         cuerpo: dict = {
@@ -83,7 +95,7 @@ class Ollama:
             "stream": False,
             "keep_alive": "30m",
             "options": {
-                "temperature": temperatura,
+                "temperature": 0.1,
                 "num_ctx": self.contexto,
                 "num_predict": max_tokens,
             },
@@ -104,7 +116,18 @@ class Ollama:
             log("Aviso: respuesta cortada por longitud")
         return datos["message"]
 
-    def embeber(self, textos: list[str], modelo: str, lote: int = 32) -> list[list[float]]:
+    def chat_json(self, sistema: str | None, usuario: str, esquema: dict, max_tokens: int = 4096) -> dict | None:
+        """Una pregunta con respuesta en la forma de `esquema`. None si se cortó y no es JSON."""
+        mensajes = [{"role": "system", "content": sistema}] if sistema else []
+        mensajes.append({"role": "user", "content": usuario})
+        texto = self.chat(mensajes, formato=esquema, max_tokens=max_tokens)["content"]
+        try:
+            return json.loads(texto)
+        except json.JSONDecodeError:
+            log(f"Aviso: respuesta con JSON inválido: {texto[:300]}")
+            return None
+
+    def embeber(self, textos: list[str]) -> list[list[float]]:
         """Embeddings. Por defecto en CPU, para no echar a Qwen de una GPU de 12 GB;
         con NFM_EMBEDDINGS_GPU=1 (la T4 de 16 GB, donde caben los dos) van a la GPU."""
         if os.environ.get("NFM_EMBEDDINGS_GPU") == "1":
@@ -114,10 +137,10 @@ class Ollama:
             # hilos que núcleos asignados va muchísimo más lento.
             opciones = {"num_gpu": 0, "num_thread": len(os.sched_getaffinity(0))}
         vectores: list[list[float]] = []
-        for i in range(0, len(textos), lote):
+        for i in range(0, len(textos), 32):
             r = requests.post(
                 f"{self.url}/api/embed",
-                json={"model": modelo, "input": textos[i : i + lote], "keep_alive": "30m", "options": opciones},
+                json={"model": self.modelo_embeddings, "input": textos[i : i + 32], "keep_alive": "30m", "options": opciones},
                 timeout=900,
             )
             r.raise_for_status()

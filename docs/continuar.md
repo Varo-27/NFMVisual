@@ -13,7 +13,7 @@ resolvieron sus obras (ver «Prueba en el CESGA»). Lo siguiente:
 2. **Revisar a mano** las voces de esos episodios con `voces`: sin huellas confirmadas
    todo sale por contexto y queda `dudosa`. Los nombres
    que Qwen puso mal, y otros fallos por arreglar, están en `docs/fallos.md`. Con 15–20 episodios revisados, calibrar
-   `NFM_UMBRAL_VOZ` (ahora 0,7).
+   `UMBRAL_VOZ`, en `similitud.py` (ahora 0,7).
 3. **Subir el tamaño del lote** (`NFM_LOTE`, ahora 1 para la prueba). En una T4 un
    episodio de 86 min tarda 7 min en transcribirse y unos 12 en analizarse: en un job
    de 8 h caben unos 40–60 episodios por etapa.
@@ -72,7 +72,7 @@ orquestador (este PC, cron de systemd)        GPU (CESGA por Slurm, o este PC)
 | Transcripción (job 1) | `backend/pipeline/transcribir.py` | probado en local y en el CESGA |
 | Análisis (job 2) | `backend/pipeline/analizar.py`, `llm.py`, `similitud.py` | probado en el CESGA (versión `2026-12-24.1`) |
 | Lote en este PC | `backend/pipeline/lote.sh` | sin probar de principio a fin |
-| Jobs del CESGA | `backend/cesga/*` | probados |
+| Jobs del CESGA | `backend/cesga/*` | probados; `job.sbatch` (2026-12-29) junta los dos de antes y falta probarlo en el cluster |
 | Orquestador | `backend/orquestador/` | `enviar`, `recoger`, `reanalizar` y `resolver` probados con el CESGA; `sincronizar` funciona pero YouTube lo corta |
 | Temporizador | `backend/orquestador/systemd/` | escrito, sin activar |
 
@@ -104,7 +104,7 @@ van a la CPU con tantos hilos como núcleos tenga el job.
 1. **Nombres.**
    - Las huellas de voz proponen (ver «Huellas de voz»), comparando la del hablante con
      la biblioteca de cada persona confirmada en otros episodios (umbral 0,7,
-     `NFM_UMBRAL_VOZ`).
+     `UMBRAL_VOZ` en `similitud.py`).
    - **Pistas por código:** en la presentación y la despedida se buscan nombres en
      posición de vocativo («…, Lola, …», «Eduardo Saldaña, ¿qué tal?», «nos
      acompaña…») y quién habla justo después.
@@ -470,7 +470,7 @@ Se construyó leyendo la transcripción.
 5. **Supabase:** `.mcp.json` ya apunta al proyecto. En Claude Code, `/mcp` e iniciar
    sesión. Las skills de Supabase están en `.claude/skills/`; si faltan:
    `npx skills add supabase/agent-skills --agent claude-code --skill '*' --yes`.
-6. **Frontend:** Node >= 22.23.4; en `frontend/`, `npm install` y `npm run dev`.
+6. **Frontend:** Node >= 22.23.4; en `frontend/`, `pnpm install` y `pnpm dev`.
 
 Ni claves ni tokens van en el repositorio. La memoria de Claude Code tampoco viaja:
 lo relevante está en este documento.

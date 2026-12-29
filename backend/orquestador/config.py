@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
+UA = "Mozilla/5.0 (X11; Linux x86_64) nfm-visu/0.1"
 
 
 def _cargar_env() -> None:
@@ -23,17 +24,13 @@ def _cargar_env() -> None:
 @dataclass(frozen=True)
 class Config:
     bd_url: str
-    canal: str
-    duracion_minima: int
-    datos: Path
     ejecutor: str
     lote_tamano: int
     metadatos_por_ejecucion: int
     cesga_host: str
     cesga_dir: str
-    whisper: str
-    llm: str
     cookies: str | None
+    datos: Path = RAIZ / "backend" / "datos"
 
 
 def cargar() -> Config:
@@ -43,16 +40,10 @@ def cargar() -> Config:
         raise SystemExit("Falta NFM_BD_URL en .env (conexión del rol pipeline a Postgres)")
     return Config(
         bd_url=bd_url,
-        canal=os.environ.get("NFM_CANAL", "https://www.youtube.com/@NFMpodcast/videos"),
-        # Por debajo de 30 min son cortes, explicativos y Shorts, no episodios.
-        duracion_minima=int(os.environ.get("NFM_DURACION_MINIMA", "1800")),
-        datos=Path(os.environ.get("NFM_DATOS", RAIZ / "backend" / "datos")),
         ejecutor=os.environ.get("NFM_EJECUTOR", "local"),
         lote_tamano=int(os.environ.get("NFM_LOTE", "6")),
         metadatos_por_ejecucion=int(os.environ.get("NFM_METADATOS_POR_EJECUCION", "20")),
         cesga_host=os.environ.get("NFM_CESGA_HOST", "cesga"),
         cesga_dir=os.environ.get("NFM_CESGA_DIR", ""),  # vacío: $STORE/nfm
-        whisper=os.environ.get("NFM_WHISPER", "large-v3-turbo"),
-        llm=os.environ.get("NFM_LLM", "qwen3:14b"),
         cookies=os.environ.get("NFM_YTDLP_COOKIES") or None,
     )

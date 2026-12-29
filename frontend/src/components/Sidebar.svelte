@@ -3,7 +3,7 @@
 	import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
 	import type { Snippet } from 'svelte';
 
-	let { children } = $props<{ children: Snippet }>();
+	let { children }: { children: Snippet } = $props();
 	let collapsed = $state(false);
 </script>
 

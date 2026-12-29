@@ -20,12 +20,17 @@ PALABRAS_VACIAS = set(
 
 # ---------------------------------------------------------------- voces
 
-def _unitario(v: np.ndarray) -> np.ndarray:
+# Medido en 5 episodios (estudio y dos directos): una misma persona da 0,82-0,91 y
+# personas distintas como mucho 0,57.
+UMBRAL_VOZ = 0.7
+VENTAJA_VOZ = 0.05  # lo que tiene que sacarle a la segunda persona más parecida
+ATIPICA = 0.35  # una huella que se parece menos que esto (mediana) a las demás de su persona sobra
+
+
+def _unitario(v) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float32)
     n = np.linalg.norm(v, axis=-1, keepdims=True)
     return v / np.where(n == 0, 1, n)
-
-
-ATIPICA = 0.35  # una huella que se parece menos que esto (mediana) a las demás de su persona sobra
 
 
 def mas_parecido(huella: list[float], candidatas: dict[str, list[float]]) -> tuple[str | None, float]:
@@ -33,13 +38,12 @@ def mas_parecido(huella: list[float], candidatas: dict[str, list[float]]) -> tup
     if not candidatas:
         return None, 0.0
     etiquetas = list(candidatas)
-    sims = _unitario(np.array([candidatas[e] for e in etiquetas], dtype=np.float32)) @ _unitario(
-        np.array(huella, dtype=np.float32))
+    sims = _unitario([candidatas[e] for e in etiquetas]) @ _unitario(huella)
     i = int(sims.argmax())
     return etiquetas[i], float(sims[i])
 
 
-def biblioteca(huellas: list[list[float]], fijas: list[bool] | None = None, n: int = 30) -> list[list[float]]:
+def biblioteca(huellas: list[list[float]], fijas: list[bool], n: int = 30) -> list[list[float]]:
     """Elige hasta n huellas de una persona que cubran sus distintas voces.
 
     Quita las atípicas (seguramente de otra persona colada en el hablante), salvo
@@ -47,10 +51,7 @@ def biblioteca(huellas: list[list[float]], fijas: list[bool] | None = None, n: i
     y va añadiendo la más distinta de las ya elegidas: así entran micros, estudios y
     directos en vez de veinte huellas casi iguales del mismo plató.
     """
-    if not huellas:
-        return []
-    fijas = fijas or [False] * len(huellas)
-    V = _unitario(np.array(huellas, dtype=np.float32))
+    V = _unitario(huellas)
     validas = list(range(len(V)))
     if len(V) >= 3:
         sims = V @ V.T
@@ -70,9 +71,7 @@ def biblioteca(huellas: list[list[float]], fijas: list[bool] | None = None, n: i
     return [huellas[validas[k]] for k in elegidas]
 
 
-def proponer_por_voz(
-    hablantes: dict[str, dict], personas: list[dict], umbral: float, margen: float = 0.05
-) -> dict[str, dict]:
+def proponer_por_voz(hablantes: dict[str, dict], personas: list[dict]) -> dict[str, dict]:
     """Empareja cada SPEAKER_XX con la persona de voz más parecida.
 
     personas: [{"nombre": ..., "huellas": [[...256...], ...]}], una huella por episodio
@@ -86,22 +85,17 @@ def proponer_por_voz(
     etiquetas = [h for h, d in hablantes.items() if d.get("huella")]
     if not etiquetas or not personas:
         return {}
-    H = _unitario(np.array([hablantes[h]["huella"] for h in etiquetas], dtype=np.float32))
-    puntuaciones = np.zeros((len(etiquetas), len(personas)), dtype=np.float32)
-    for j, p in enumerate(personas):
-        puntuaciones[:, j] = (H @ _unitario(np.array(p["huellas"], dtype=np.float32)).T).max(axis=1)
+    H = _unitario([hablantes[h]["huella"] for h in etiquetas])
+    puntuaciones = np.column_stack([(H @ _unitario(p["huellas"]).T).max(axis=1) for p in personas])
 
     propuesta: dict[str, dict] = {}
     usados_h, usados_p = set(), set()
-    pares = sorted(
-        ((puntuaciones[i, j], i, j) for i in range(len(etiquetas)) for j in range(len(personas))),
-        reverse=True,
-    )
-    for sim, i, j in pares:
-        if i in usados_h or j in usados_p or sim < umbral:
+    pares = ((sim, i, j) for (i, j), sim in np.ndenumerate(puntuaciones) if sim >= UMBRAL_VOZ)
+    for sim, i, j in sorted(pares, reverse=True):
+        if i in usados_h or j in usados_p:
             continue
         otras = np.delete(puntuaciones[i], j)
-        if otras.size and sim - otras.max() < margen:
+        if otras.size and sim - otras.max() < VENTAJA_VOZ:
             continue
         propuesta[etiquetas[i]] = {"nombre": personas[j]["nombre"], "similitud": round(float(sim), 3)}
         usados_h.add(i)
@@ -110,6 +104,11 @@ def proponer_por_voz(
 
 
 # ---------------------------------------------------------------- episodios
+
+def solape(a: set, b: set) -> float:
+    """Proporción de palabras que comparten dos textos (índice de Jaccard)."""
+    return len(a & b) / max(len(a | b), 1)
+
 
 def fichas(texto: str) -> list[str]:
     return [t for t in normalizar(texto).split() if len(t) > 2 and t not in PALABRAS_VACIAS]
@@ -123,21 +122,22 @@ class Buscador:
     sanitario"). Se mezclan los dos rankings por fusión recíproca.
     """
 
-    def __init__(self, catalogo: list[dict], vectores: list[list[float]] | None = None,
-                 k1: float = 1.4, b: float = 0.75) -> None:
+    K1, B = 1.4, 0.75  # parámetros habituales de BM25
+    RRF = 60  # suaviza la fusión de los rankings
+
+    def __init__(self, catalogo: list[dict], vectores: list[list[float]]) -> None:
         self.catalogo = catalogo
-        self.docs = [fichas(f"{e['titulo']} {e['titulo']} {e.get('resumen', '')}") for e in catalogo]
+        self.docs = [fichas(f"{e['titulo']} {e['titulo']} {e['resumen']}") for e in catalogo]
         self.tf = [Counter(d) for d in self.docs]
         n = len(self.docs)
         df = Counter(t for d in self.docs for t in set(d))
         self.idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
         self.media = sum(len(d) for d in self.docs) / max(n, 1)
-        self.k1, self.b = k1, b
-        self.vectores = _unitario(np.array(vectores, dtype=np.float32)) if vectores else None
+        self.vectores = _unitario(vectores)
 
     @staticmethod
     def texto_documento(e: dict) -> str:
-        return f"{e['titulo']}. {e.get('resumen', '')}"
+        return f"{e['titulo']}. {e['resumen']}"
 
     def _bm25(self, consulta: str) -> np.ndarray:
         q = set(fichas(consulta))
@@ -145,28 +145,23 @@ class Buscador:
         for i, (tf, doc) in enumerate(zip(self.tf, self.docs)):
             for t in q & tf.keys():
                 f = tf[t]
-                puntos[i] += self.idf[t] * f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * len(doc) / self.media))
+                largo = 1 - self.B + self.B * len(doc) / self.media
+                puntos[i] += self.idf[t] * f * (self.K1 + 1) / (f + self.K1 * largo)
         return puntos
 
-    def buscar(self, consulta: str, filtro=lambda e: True, n: int = 6,
-               vector: list[float] | None = None, k: int = 60) -> list[dict]:
-        validos = np.array([bool(filtro(e)) for e in self.catalogo])
-        if not validos.any():
-            return []
-        rrf = np.zeros(len(self.catalogo), dtype=np.float32)
+    def buscar(self, consulta: str, vector: list[float], filtro, n: int = 6) -> list[dict]:
+        validos = [filtro(e) for e in self.catalogo]
         bm25 = self._bm25(consulta)
-        orden = [i for i in np.argsort(-bm25) if validos[i] and bm25[i] > 0]
-        for rango, i in enumerate(orden):
-            rrf[i] += 1 / (k + rango)
-        sem = None
-        if self.vectores is not None and vector is not None:
-            sem = self.vectores @ _unitario(np.array(vector, dtype=np.float32))
-            for rango, i in enumerate(i for i in np.argsort(-sem) if validos[i]):
-                rrf[i] += 1 / (k + rango)
-        mejores = [i for i in np.argsort(-rrf) if validos[i] and rrf[i] > 0][:n]
+        semantica = self.vectores @ _unitario(vector)
+        rrf = np.zeros(len(self.catalogo), dtype=np.float32)
+        for rango, i in enumerate(i for i in np.argsort(-bm25) if validos[i] and bm25[i] > 0):
+            rrf[i] += 1 / (self.RRF + rango)
+        for rango, i in enumerate(i for i in np.argsort(-semantica) if validos[i]):
+            rrf[i] += 1 / (self.RRF + rango)
+        mejores = [i for i in np.argsort(-rrf) if validos[i]][:n]
         return [
             dict(self.catalogo[i], puntuacion=round(float(rrf[i]) * 1000, 1), bm25=round(float(bm25[i]), 2),
-                 semantica=round(float(sem[i]), 3) if sem is not None else None)
+                 semantica=round(float(semantica[i]), 3))
             for i in mejores
         ]
 

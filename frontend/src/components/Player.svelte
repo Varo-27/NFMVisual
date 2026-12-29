@@ -99,7 +99,7 @@
 				{muted}
 				{rate}
 				onToggle={toggle}
-				onSkip={(delta: number) => seek(time + delta)}
+				onSkip={(delta) => seek(time + delta)}
 				onVolume={setVolume}
 				onMute={toggleMute}
 				onRate={nextRate}

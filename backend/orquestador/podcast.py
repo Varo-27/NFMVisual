@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from email.utils import parsedate_to_datetime
 
 import requests
 
+from .config import UA
+
 FEED = "https://feeds.megaphone.fm/EOM2256929256"
-UA = "Mozilla/5.0 (X11; Linux x86_64) nfm-visu/0.1"
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 
 NUMERO = re.compile(r"^\s*(\d+)\s*[.:-]\s*")
@@ -24,15 +26,12 @@ SUFIJO = re.compile(r",?\s*por El Orden Mundial\s*$", re.IGNORECASE)
 
 def segundos(duracion: str | None) -> int | None:
     """itunes:duration viene en segundos ("6539") o como [HH:]MM:SS."""
-    if not duracion or not duracion.strip():
-        return None
+    total = 0.0
     try:
-        partes = [float(p) for p in duracion.strip().split(":")]
+        for parte in (duracion or "").split(":"):
+            total = total * 60 + float(parte)
     except ValueError:
         return None
-    total = 0.0
-    for p in partes:
-        total = total * 60 + p
     return int(total) or None
 
 
@@ -57,13 +56,13 @@ def episodio(item: ET.Element) -> dict:
     }
 
 
-def episodios(url: str = FEED) -> list[dict]:
+def episodios() -> list[dict]:
     """Todos los episodios del feed, del más antiguo al más nuevo."""
-    r = requests.get(url, headers={"User-Agent": UA}, timeout=60)
+    r = requests.get(FEED, headers={"User-Agent": UA}, timeout=60)
     r.raise_for_status()
     canal = ET.fromstring(r.content).find("channel")
     if canal is None:
-        raise ValueError(f"{url} no parece un feed RSS")
+        raise ValueError(f"{FEED} no parece un feed RSS")
     lista = [episodio(it) for it in canal.findall("item")]
     return sorted(lista, key=lambda e: (e["publicado_en"] or "", e["numero"] or 0))
 
@@ -74,15 +73,12 @@ def revisar(lista: list[dict]) -> dict:
     Los «EOM Explica» cortos van como bonus pero comparten la numeración.
     """
     numeros = [e["numero"] for e in lista if e["numero"] is not None]
-    vistos: set[int] = set()
-    repetidos = sorted({n for n in numeros if n in vistos or vistos.add(n)})
-    faltan = sorted(set(range(1, max(numeros) + 1)) - set(numeros)) if numeros else []
     return {
         "total": len(lista),
-        "por_tipo": {t: sum(e["tipo"] == t for e in lista) for t in sorted({e["tipo"] for e in lista})},
+        "por_tipo": dict(Counter(e["tipo"] for e in lista)),
         "con_fecha": sum(bool(e["publicado_en"]) for e in lista),
         "con_duracion": sum(bool(e["duracion_s"]) for e in lista),
         "sin_numero": [e["titulo"] for e in lista if e["numero"] is None],
-        "numeros_que_faltan": faltan,
-        "numeros_repetidos": repetidos,
+        "numeros_que_faltan": sorted(set(range(1, max(numeros, default=0) + 1)) - set(numeros)),
+        "numeros_repetidos": sorted(n for n, veces in Counter(numeros).items() if veces > 1),
     }

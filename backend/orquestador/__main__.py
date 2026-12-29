@@ -18,9 +18,21 @@ import sys
 import time
 from pathlib import Path
 
-from backend.pipeline.comun import leer_json, escribir_json, log
+from backend.pipeline.comun import log
 
 from . import config, pasos, podcast, resolver, voces
+from .bd import conexion
+
+CADA_S = 12 * 3600
+
+
+def _sincronizar_si_toca(cfg: config.Config) -> None:
+    marca = cfg.datos / "sincronizado"
+    with conexion(cfg.bd_url) as con:
+        faltan = con.execute("select exists (select 1 from episodios where publicado_en is null) as faltan").fetchone()["faltan"]
+    if faltan or not marca.exists() or time.time() - marca.stat().st_mtime > CADA_S:
+        pasos.sincronizar(cfg)
+        marca.touch()
 
 
 def ciclo(cfg: config.Config) -> None:
@@ -31,27 +43,15 @@ def ciclo(cfg: config.Config) -> None:
         except BlockingIOError:
             log("Ya hay un ciclo en marcha")
             return
-        estado_ruta = cfg.datos / "estado.json"
-        estado = leer_json(estado_ruta) if estado_ruta.exists() else {}
-        for nombre, paso in (("recoger", pasos.recoger), ("sincronizar", pasos.sincronizar),
-                             ("enviar", pasos.enviar), ("resolver", resolver.resolver)):
-            if nombre == "sincronizar" and time.time() - estado.get("sincronizado", 0) < 12 * 3600 \
-                    and not estado.get("metadatos_pendientes", True):
-                continue
+        for nombre, paso in {**PASOS, "sincronizar": _sincronizar_si_toca}.items():
             try:
                 paso(cfg)
-                if nombre == "sincronizar":
-                    estado["sincronizado"] = time.time()
             except Exception as e:  # un paso roto no impide los demás
                 log(f"{nombre} falló: {type(e).__name__}: {e}")
-        estado["metadatos_pendientes"] = _metadatos_pendientes(cfg)
-        escribir_json(estado_ruta, estado)
 
 
-def _metadatos_pendientes(cfg: config.Config) -> bool:
-    from .bd import conexion
-    with conexion(cfg.bd_url) as con:
-        return con.execute("select exists (select 1 from episodios where publicado_en is null) as p").fetchone()["p"]
+# En el orden en que los da `ciclo`.
+PASOS = {"recoger": pasos.recoger, "sincronizar": pasos.sincronizar, "enviar": pasos.enviar, "resolver": resolver.resolver}
 
 
 def episodios(ruta: Path) -> None:
@@ -69,27 +69,23 @@ def episodios(ruta: Path) -> None:
 
 
 def main() -> None:
-    orden = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
-    if orden == "episodios":
-        episodios(Path(sys.argv[2]) if len(sys.argv) > 2 else config.RAIZ / "datos" / "episodios.json")
-        return
-    cfg = config.cargar()
-    if orden == "reanalizar":
-        if len(sys.argv) < 3:
+    match sys.argv[1:] or ["ciclo"]:
+        case ["episodios"]:
+            episodios(config.RAIZ / "datos" / "episodios.json")
+        case ["episodios", ruta]:
+            episodios(Path(ruta))
+        case ["reanalizar", _, *_]:
+            pasos.reanalizar(config.cargar(), sys.argv[2:])
+        case ["voces", youtube_id]:
+            voces.listar(config.cargar(), youtube_id)
+        case ["voces", youtube_id, etiqueta, nombre]:
+            voces.asignar(config.cargar(), youtube_id, etiqueta, nombre)
+        case ["ciclo"]:
+            ciclo(config.cargar())
+        case [paso] if paso in PASOS:
+            PASOS[paso](config.cargar())
+        case _:
             raise SystemExit(__doc__)
-        pasos.reanalizar(cfg, sys.argv[2:])
-        return
-    if orden == "voces" and len(sys.argv) == 3:
-        voces.listar(cfg, sys.argv[2])
-        return
-    if orden == "voces" and len(sys.argv) == 5:
-        voces.asignar(cfg, *sys.argv[2:5])
-        return
-    pasos_sueltos = {"sincronizar": pasos.sincronizar, "enviar": pasos.enviar,
-                     "recoger": pasos.recoger, "resolver": resolver.resolver, "ciclo": ciclo}
-    if orden not in pasos_sueltos:
-        raise SystemExit(__doc__)
-    pasos_sueltos[orden](cfg)
 
 
 if __name__ == "__main__":
